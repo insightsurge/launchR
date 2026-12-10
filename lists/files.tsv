@@ -62,6 +62,8 @@ man/{{package}}-package.Rd	skeleton		any
 pkgdown/extra.css	website		any		
 tests/README.md	skeleton		any		
 tests/testthat.R	skeleton		any		
+tests/testthat/helper-chrome.R	frontend		any		
+tests/testthat/helper-wait.R	frontend		any		
 tests/testthat/test-demo-browser.R	frontend		any		
 tests/testthat/test-say_hello.R	skeleton		any		
 tests/testthat/test-say_hello-snap.R	skeleton		any		
