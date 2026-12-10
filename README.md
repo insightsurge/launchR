@@ -107,9 +107,11 @@ not going to CRAN adds one line to DESCRIPTION by hand.
 
 With the GitHub setup part, your repository gets a **Set up this repository** workflow. Its first run, from your first
 push, only lists what it would make, in the run summary and the job log. Run it from the Actions tab to create the
-labels, a root issue and the stage checklists you chose (`lists/stages.tsv`; DESCRIPTION's `Config/launchR/checklists`
-lists them, and a plan starts with its own). It ticks the boxes it can check, such as "CI is green on the default
-branch", and links each repository setting it can't change. Each run ends with a report of what changed, or what a
+labels, a root issue (`epic`, if chosen) and the stage checklists you chose (`chore`, when in the package's labels;
+`lists/stages.tsv`; DESCRIPTION's `Config/launchR/checklists` lists them, and a plan starts with its own). It ticks the
+boxes it can check, such as "CI is green on the default branch", and links each repository setting it can't change. If an
+existing repository already has its own root issue or needs none, pass `--root ISSUE` (number or exact title) or
+`--no-root`, or set `Config/launchR/root` in DESCRIPTION to the issue number, title or `none`. Each run ends with a report of what changed, or what a
 dry run would change: the labels made or removed, the root issue and each checklist with its link, the boxes ticked
 and unticked, and what is still to do. On GitHub it is the run's summary page; in R and the command line it is printed
 with full addresses. The first real run also says why to keep the workflow: later runs tick boxes and open the
@@ -155,7 +157,9 @@ Rscript cli/launchr.R new mypkg --yes --owner my-org  # takes the defaults
 Rscript cli/launchr.R gate full                       # run the quality gate in the current package
 Rscript cli/launchr.R github-setup --dry-run          # show the GitHub changes, change nothing
 Rscript cli/launchr.R github-setup --remove-other-labels  # also remove labels that aren't launchR's (not Dependabot's)
+Rscript cli/launchr.R github-setup --root 12          # reuse issue #12 as the root (--no-root skips it)
 Rscript cli/launchr.R eject                           # copy launchR's checks into the current package
+Rscript cli/launchr.R new --help                      # options for a command (--help works on each one)
 ```
 
 | `new` flag | Meaning |

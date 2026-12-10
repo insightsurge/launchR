@@ -313,6 +313,12 @@ writeLines(c("with:", "  platforms: ubuntu/release  # later: macos/release, wind
 expect(identical(tick_state(plat_row, list(connected = FALSE)), FALSE), "platforms: a comment does not tick")
 # the website box only appears when the package has a website
 expect(!any(grepl("launchr:site", checklist_lines("After public", ctx)$lines, fixed = TRUE)) == !file.exists("_pkgdown.yml"), "website boxes appear only with a website")
+# the .Rbuildignore box ticks when ^\.launchr$ is present, unticks when missing, and is omitted without CI
+expect(any(grepl("^- \\[x\\] `\\^\\\\.launchr\\$` in `\\.Rbuildignore`", checklist_lines("Set up", ctx)$lines)), "Set up ticks ^\\.launchr$ in .Rbuildignore when present")
+rbi_bak <- read_text(".Rbuildignore")
+write_text(sub("\\^\\\\\\.launchr\\$\n", "", rbi_bak), ".Rbuildignore")
+expect(any(grepl("^- \\[ \\] `\\^\\\\.launchr\\$` in `\\.Rbuildignore`", checklist_lines("Set up", ctx)$lines)), "Set up unticks ^\\.launchr$ when missing from .Rbuildignore")
+write_text(rbi_bak, ".Rbuildignore")
 setwd(old)
 
 section("Which checklists open")
@@ -338,7 +344,16 @@ expect(nrow(qc_next) == 11L + 16L && sum(qc_next$release == "qc") == 16L && "qc-
 expect(setequal(qc_next$id[qc_next$parent != ""], c(next_rows$id[next_rows$parent != "" & next_rows$release == "any"], qc_next$id[qc_next$release == "qc" & qc_next$parent != ""])), "the sub-boxes come with their parents")
 lone <- tempfile("lone"); dir.create(file.path(lone, ".github", "workflows"), recursive = TRUE)
 writeLines("name: x", file.path(lone, ".github", "workflows", "r-cmd-check-extended.yaml"))
-expect(nrow(stage_rows("Set up", ctx)) == 13L && nrow(stage_rows("Set up", modifyList(ctx, list(internal = TRUE)))) == 12L, "Set up has 13 boxes, 12 for a package not for CRAN")
+expect(nrow(stage_rows("Set up", ctx)) == 14L && nrow(stage_rows("Set up", modifyList(ctx, list(internal = TRUE)))) == 13L, "Set up has 14 boxes, 13 for a package not for CRAN")
+cran_rows <- stage_rows("Before CRAN", ctx)
+expect(all(c("win-builder-release", "check-cran", "tarball-size", "timing-limits") %in% cran_rows$id) &&
+  cran_rows$parent[cran_rows$id == "timing-limits"] == "timing", "Before CRAN has win-builder release/oldrel, remote check, tarball size and timing sub-box")
+after_rows <- stage_rows("After acceptance", ctx)
+expect("runiverse-check" %in% after_rows$id && after_rows$optional[after_rows$id == "runiverse-check"] == "yes" &&
+  grepl("x\\.y\\.z\\.9000", after_rows$text[after_rows$id == "dev-version"]), "After acceptance has x.y.z.9000 and optional R-universe check")
+no_ci_pkg <- tempfile("noci"); dir.create(no_ci_pkg)
+setwd(no_ci_pkg)
+expect(!"launchr-rbuildignore" %in% stage_rows("Set up", ctx)$id, "the ^\\.launchr$ box is omitted when there is no .github/workflows")
 setwd(lone)
 expect(!any(c("platforms-all", "platforms", "platforms-extended") %in% stage_rows("After public", ctx)$id), "a sub-box whose parent is left out is left out too")
 setwd(old)
@@ -368,6 +383,15 @@ run_github(old, fake_old, "--yes")
 expect(any(grepl("About this repository", issues(fake_old))) && !any(grepl("^epic[|]", readLines(file.path(fake_old, "labels.txt")))),
   "a package whose labels leave out epic still gets its root issue, without the label")
 expect(identical(sub("^[0-9]+\\|OPEN\\|", "", issues(fake)), c(root_title, "Checklist: Set up", "Checklist: Before public", "Checklist: Before CRAN")), "the root issue and three checklists are created")
+checklist_creates <- log_lines(fake)[grepl("^issue create .*--title Checklist:", log_lines(fake))]
+expect(length(checklist_creates) == 3L && all(grepl("--label chore", checklist_creates, fixed = TRUE)), "Checklist issues get the chore label when it is in the package's labels")
+some_creates <- log_lines(fake_some)[grepl("^issue create .*--title Checklist:", log_lines(fake_some))]
+expect(length(some_creates) == 3L && !any(grepl("--label", some_creates, fixed = TRUE)), "Checklist issues omit chore when the package chose only other labels")
+with_chore <- new_package("withchore", "--forms", "bug", "--labels", "chore", "--plan", "c")
+fake_chore <- fake_github()
+run_github(with_chore, fake_chore, "--yes")
+chore_creates <- log_lines(fake_chore)[grepl("^issue create .*--title Checklist:", log_lines(fake_chore))]
+expect(length(chore_creates) == 3L && all(grepl("--label chore", chore_creates, fixed = TRUE)), "a package that chose chore gets chore on its Checklist issues")
 expect(setequal(readLines(file.path(fake, "subs.txt")), c("2", "3", "4")), "all three checklists are sub-issues of the root")
 expect(any(grepl("launchr:licence", body(fake, 2), fixed = TRUE)) && any(grepl("^  - \\[x\\] Licence", body(fake, 2))), "the checklist body has its ticked boxes, a sub-box indented")
 expect(any(grepl("^- \\[x\\] Repository files are in place", body(fake, 2))) && any(grepl("^- \\[ \\] The example is replaced", body(fake, 2))), "a group is ticked when its sub-boxes are, and not before")
@@ -406,6 +430,43 @@ writeLines(c(readLines(file.path(fake_labels, "labels.txt")), "dependencies|0366
 run_github(pkg, fake_labels, "--yes", "--remove-other-labels")
 left <- sub("[|].*", "", readLines(file.path(fake_labels, "labels.txt")))
 expect(all(c("dependencies", "Epic") %in% left), "Dependabot's label is kept, and a launchR label in other case isn't taken for another")
+fake_case <- fake_github()
+writeLines(c("Epic|5319e7|A parent issue for a topic", "Chore|000000|Old description"), file.path(fake_case, "labels.txt"))
+dry_case <- run_github_(pkg, fake_case, "--dry-run")
+expect(any(grepl("labels: create 10, update 1, 1 already right", dry_case$out, fixed = TRUE)), "existing labels in other case are matched case-insensitively")
+run_github(pkg, fake_case, "--yes")
+expect(!any(grepl("^label create epic ", log_lines(fake_case))) && any(grepl("^label create chore ", log_lines(fake_case))) &&
+  length(issues(fake_case)) == 4L, "Epic is not re-created, Chore is updated, and issues are created with them")
+section("Existing root issue")
+fake_renamed <- fake_github()
+writeLines("1|OPEN|Roadmap", file.path(fake_renamed, "issues.txt"))
+writeLines(c("Package plan.", "", marker("root")), file.path(fake_renamed, "body-1.md"))
+run_github(pkg, fake_renamed, "--yes")
+expect(sum(grepl("Roadmap|About this repository", issues(fake_renamed))) == 1L &&
+  setequal(readLines(file.path(fake_renamed, "subs.txt")), c("2", "3", "4")), "a renamed root issue carrying the root marker is reused")
+fake_custom <- fake_github()
+writeLines("1|OPEN|Tracking", file.path(fake_custom, "issues.txt"))
+writeLines("Existing tracking issue.", file.path(fake_custom, "body-1.md"))
+custom_run <- run_github_(pkg, fake_custom, "--yes", "--root", "1")
+expect(custom_run$value == 0L && !any(grepl("About this repository", issues(fake_custom))) &&
+  any(grepl("Tracking", custom_run$out, fixed = TRUE)) && setequal(readLines(file.path(fake_custom, "subs.txt")), c("2", "3", "4")),
+  "--root reuses an existing issue without creating About this repository")
+expect(run_github_(pkg, fake_custom, "--yes", "--root", "99")$value == 1L, "a missing --root issue fails")
+expect(run_github_(pkg, fake_custom, "--yes", "--root", "1", "--no-root")$value == 1L, "--root and --no-root together are refused")
+fake_noroot <- fake_github()
+noroot_run <- run_github_(pkg, fake_noroot, "--yes", "--no-root")
+expect(noroot_run$value == 0L && !any(grepl("About this repository", issues(fake_noroot))) &&
+  any(grepl("the root issue: skipped", noroot_run$out, fixed = TRUE)) &&
+  !any(grepl("About this repository", noroot_run$out, fixed = TRUE)) && length(readLines(file.path(fake_noroot, "subs.txt"))) == 0L &&
+  length(issues(fake_noroot)) == 3L, "--no-root skips the root issue and leaves checklists standalone")
+root_pkg <- new_package("rootpkg", "--plan", "c")
+cat("Config/launchR/root: 1\n", file = file.path(root_pkg, "DESCRIPTION"), append = TRUE)
+fake_cfg_root <- fake_github()
+writeLines("1|OPEN|Roadmap", file.path(fake_cfg_root, "issues.txt"))
+writeLines("Existing.", file.path(fake_cfg_root, "body-1.md"))
+run_github(root_pkg, fake_cfg_root, "--yes")
+expect(!any(grepl("About this repository", issues(fake_cfg_root))) && setequal(readLines(file.path(fake_cfg_root, "subs.txt")), c("2", "3", "4")),
+  "Config/launchR/root in DESCRIPTION reuses the named root issue")
 section("Settings that don't hold, or can't be read")
 fake2 <- fake_github(settings_ok = FALSE, token_visible = FALSE)
 run_github(pkg, fake2, "--yes")
@@ -736,6 +797,23 @@ if (requireNamespace("covr", quietly = TRUE) && requireNamespace("checkmate", qu
 }
 help_out <- system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R"))), stdout = TRUE)
 expect(any(grepl("Commands: new, gate, github-setup, eject", help_out)), "launchr.R with no command prints the commands")
+old_dir <- setwd(no_package)
+new_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "new", "--help"), stdout = TRUE, stderr = TRUE))
+new_h <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "new", "-h"), stdout = TRUE, stderr = TRUE))
+new_pkg_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "new", "ghostpkg", "--help"), stdout = TRUE, stderr = TRUE))
+gh_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "github-setup", "--help"), stdout = TRUE, stderr = TRUE))
+eject_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "eject", "--help"), stdout = TRUE, stderr = TRUE))
+gate_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "gate", "--help"), stdout = TRUE, stderr = TRUE))
+setwd(old_dir)
+expect(is.null(attr(new_help, "status")) && any(grepl("Usage: Rscript cli/launchr.R new", new_help, fixed = TRUE)) &&
+  is.null(attr(new_h, "status")) && is.null(attr(new_pkg_help, "status")) && !dir.exists(file.path(no_package, "ghostpkg")),
+  "launchr.R new --help / -h prints help and does not treat --help as a package name")
+expect(is.null(attr(gh_help, "status")) && any(grepl("--root ISSUE", gh_help, fixed = TRUE)),
+  "launchr.R github-setup --help prints help even outside a package folder")
+expect(is.null(attr(eject_help, "status")) && any(grepl("Usage: Rscript cli/launchr.R eject", eject_help, fixed = TRUE)),
+  "launchr.R eject --help prints help even outside a package folder")
+expect(is.null(attr(gate_help, "status")) && any(grepl("--help", gate_help, fixed = TRUE)),
+  "launchr.R gate --help prints help even outside a package folder")
 
 cat("\n")
 if (length(failures)) {

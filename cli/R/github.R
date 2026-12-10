@@ -30,7 +30,10 @@ find_repo <- function(args) {
 }
 
 package_context <- function(args) {
-  description <- read.dcf("DESCRIPTION", fields = c("Package", "Version", "Config/quality-gate/target", "Config/launchR/labels", "Config/launchR/checklists", "Config/launchR/checklist"))
+  if (has_flag(args, "no-root") && has_flag(args, "root")) {
+    stop(usage_error("Use --root or --no-root, not both."))
+  }
+  description <- read.dcf("DESCRIPTION", fields = c("Package", "Version", "Config/quality-gate/target", "Config/launchR/labels", "Config/launchR/checklists", "Config/launchR/checklist", "Config/launchR/root"))
   # A package made with some of launchR's labels names them; without the field it gets them all.
   chosen <- unname(description[1, "Config/launchR/labels"])
   labels <- if (is.na(chosen)) NULL else trimws(strsplit(chosen, ",", fixed = TRUE)[[1]])
@@ -43,6 +46,8 @@ package_context <- function(args) {
   # QC is sections of Next release, so choosing QC opens that list too.
   if (kit_setting("qc_stage") %in% stages) stages <- union(stages, "Next release")
   qc_old <- identical(unname(description[1, "Config/launchR/checklist"]), "QC before release")
+  root_field <- unname(description[1, "Config/launchR/root"])
+  root_opt <- if (has_flag(args, "no-root")) "none" else flag_value(args, "root", if (is.na(root_field)) "" else trimws(root_field))
   found <- find_repo(args)
   repo <- if (found$connected) found$repo else ""
   public <- if (found$connected) found$visibility == "PUBLIC" else has_flag(args, "public")
@@ -59,7 +64,8 @@ package_context <- function(args) {
     internal = identical(unname(description[1, "Config/quality-gate/target"]), "internal"),
     labels = labels,
     checklists = stages,
-    qc = if (is.null(stages)) qc_old else kit_setting("qc_stage") %in% stages
+    qc = if (is.null(stages)) qc_old else kit_setting("qc_stage") %in% stages,
+    root = root_opt
   )
 }
 
@@ -200,25 +206,55 @@ unticked_required <- function(lines, rows) {
 
 existing_issues <- function(ctx) {
   # A full listing, not a search: the search index lags, and a re-run seconds later would not find the new issue.
-  out <- gh_must(c("issue", "list", "-R", ctx$repo, "--state", "all", "--limit", "1000", "--json", "number,title,state",
-    "--jq", ".[] | [.number, .state, .title] | join(\"|\")"))
+  out <- gh_must(c("issue", "list", "-R", ctx$repo, "--state", "all", "--limit", "1000", "--json", "number,title,state,body",
+    "--jq", ".[] | [.number, .state, ((.body // \"\") | contains(\"<!-- launchr:root -->\")), .title] | join(\"|\")"))
   if (length(out) == 0) {
-    return(data.frame(number = character(), state = character(), title = character()))
+    return(data.frame(number = character(), state = character(), is_root = logical(), title = character()))
   }
-  parts <- regmatches(out, regexec("^([0-9]+)\\|([A-Z]+)\\|(.*)$", out))
+  parts <- regmatches(out, regexec("^([0-9]+)\\|([A-Z]+)\\|(?:(true|false)\\|)?(.*)$", out))
   parts <- Filter(length, parts)
-  data.frame(number = vapply(parts, `[`, "", 2), state = vapply(parts, `[`, "", 3), title = vapply(parts, `[`, "", 4))
+  data.frame(
+    number = vapply(parts, `[`, "", 2),
+    state = vapply(parts, `[`, "", 3),
+    is_root = vapply(parts, `[`, "", 4) == "true",
+    title = vapply(parts, `[`, "", 5)
+  )
 }
 
-# The open issue with this title, else the newest closed one.
-pick_issue <- function(issues, title) {
-  found <- issues[issues$title == title, , drop = FALSE]
+# The open issue among matches, else the newest closed one.
+newest_issue <- function(found) {
   if (nrow(found) == 0) {
     return(NULL)
   }
   open <- found[found$state == "OPEN", , drop = FALSE]
   found <- if (nrow(open)) open else found
   as.list(found[which.max(as.integer(found$number)), ])
+}
+
+pick_issue <- function(issues, title) {
+  newest_issue(issues[issues$title == title, , drop = FALSE])
+}
+
+# Finds the root issue: skipped (--no-root or none), named (--root number or title), or an existing root
+# (titled "About this repository" or carrying the root marker).
+pick_root <- function(issues, ctx) {
+  choice <- ctx$root %||% ""
+  if (identical(tolower(choice), "none")) {
+    return(list(skip = TRUE, issue = NULL))
+  }
+  if (nzchar(choice)) {
+    found <- if (grepl("^#?[0-9]+$", choice)) {
+      issues[issues$number == sub("^#", "", choice), , drop = FALSE]
+    } else {
+      issues[issues$title == choice, , drop = FALSE]
+    }
+    if (ctx$connected && nrow(found) == 0) {
+      stop(sprintf("Root issue %s was not found in %s.", choice, ctx$repo), call. = FALSE)
+    }
+    issue <- if (nrow(found)) newest_issue(found) else list(number = sub("^#", "", choice), title = choice, state = "OPEN")
+    return(list(skip = FALSE, issue = issue))
+  }
+  list(skip = FALSE, issue = newest_issue(issues[issues$is_root | issues$title == root_title, , drop = FALSE]))
 }
 
 issue_body <- function(number, ctx) {
@@ -236,17 +272,24 @@ existing_labels <- function(ctx) {
 
 github_plan <- function(ctx) {
   labels <- read_list("labels.tsv")
-  if (!is.null(ctx$labels)) labels <- labels[labels$name %in% ctx$labels, , drop = FALSE]
+  if (!is.null(ctx$labels)) labels <- labels[tolower(labels$name) %in% tolower(ctx$labels), , drop = FALSE]
   have <- if (ctx$connected) existing_labels(ctx) else list()
+  have_names <- tolower(names(have))
   label_action <- vapply(seq_len(nrow(labels)), function(i) {
-    current <- have[[labels$name[i]]]
-    if (is.null(current)) "create" else if (current[["color"]] != tolower(labels$color[i]) || current[["description"]] != labels$description[i]) "update" else "same"
+    at <- match(tolower(labels$name[i]), have_names)
+    if (is.na(at)) {
+      "create"
+    } else {
+      current <- have[[at]]
+      if (current[["color"]] != tolower(labels$color[i]) || current[["description"]] != labels$description[i]) "update" else "same"
+    }
   }, "")
   # Labels that aren't launchR's, such as GitHub's own and the person's: kept unless they ask to remove them. GitHub
   # matches label names ignoring case, and Dependabot's labels are always kept.
   other_labels <- names(have)[!tolower(names(have)) %in% tolower(c(labels$name, "dependencies", "github_actions"))]
-  issues <- if (ctx$connected) existing_issues(ctx) else data.frame(number = character(), state = character(), title = character())
-  root <- pick_issue(issues, root_title)
+  issues <- if (ctx$connected) existing_issues(ctx) else data.frame(number = character(), state = character(), is_root = logical(), title = character())
+  root_pick <- pick_root(issues, ctx)
+  root <- root_pick$issue
   cran <- if (ctx$internal) FALSE else on_cran(ctx$package, if (ctx$connected) ctx$repo else NA_character_)
   wanted <- open_stages(ctx, cran)
   stages <- unique(c(wanted, read_list("checklists.tsv")$stage))
@@ -270,7 +313,7 @@ github_plan <- function(ctx) {
   }
   closed <- unique(issues$title[issues$state == "CLOSED" & startsWith(issues$title, "Checklist: ")])
   closed <- setdiff(closed, vapply(checklists, function(x) checklist_title(x$stage), ""))
-  list(labels = labels, label_action = label_action, other_labels = other_labels, root = root, checklists = checklists, closed = closed, issues = issues)
+  list(labels = labels, label_action = label_action, other_labels = other_labels, root = root, skip_root = root_pick$skip, checklists = checklists, closed = closed, issues = issues)
 }
 
 print_plan <- function(ctx, plan) {
@@ -281,7 +324,13 @@ print_plan <- function(ctx, plan) {
     cat(sprintf("- other labels (%s): %s\n", paste(plan$other_labels, collapse = ", "),
       if (ctx$remove_labels) "remove them" else "kept; --remove-other-labels removes them"))
   }
-  cat(sprintf("- the root issue \"%s\": %s\n", root_title, if (is.null(plan$root)) "create it" else sprintf("already there (#%s), left alone", plan$root$number)))
+  if (isTRUE(plan$skip_root)) {
+    cat("- the root issue: skipped\n")
+  } else if (is.null(plan$root)) {
+    cat(sprintf("- the root issue \"%s\": create it\n", root_title))
+  } else {
+    cat(sprintf("- the root issue \"%s\": already there (#%s), left alone\n", plan$root$title, plan$root$number))
+  }
   for (item in plan$checklists) {
     what <- switch(item$action,
       create = "create it",
@@ -315,10 +364,18 @@ apply_labels <- function(ctx, plan) {
   }
 }
 
-create_issue <- function(ctx, title, lines, label = "") {
+issue_label <- function(names, plan) {
+  available <- plan$labels$name
+  matched <- available[match(tolower(names), tolower(available))]
+  matched[!is.na(matched)]
+}
+
+create_issue <- function(ctx, title, lines, labels = character()) {
   file <- body_file(lines)
   on.exit(unlink(file))
-  out <- gh_must(c("issue", "create", "-R", ctx$repo, "--title", title, "--body-file", file, if (nzchar(label)) c("--label", label)))
+  labels <- labels[nzchar(labels)]
+  label_args <- unlist(lapply(labels, function(label) c("--label", label)), use.names = FALSE)
+  out <- gh_must(c("issue", "create", "-R", ctx$repo, "--title", title, "--body-file", file, label_args))
   kit_pause(1)
   sub(".*/", "", out[length(out)])
 }
@@ -342,27 +399,33 @@ link_sub_issue <- function(ctx, root, number, linked) {
 
 apply_plan <- function(ctx, plan) {
   apply_labels(ctx, plan)
-  root <- if (is.null(plan$root)) {
+  root <- if (isTRUE(plan$skip_root)) {
+    ""
+  } else if (is.null(plan$root)) {
     create_issue(ctx, root_title, c(
       "The plan for this package.", "",
       "Each checklist is a sub-issue of this one. Unticked boxes are what's left to do.",
       "To update the ticks, run the \"Set up this repository\" workflow again, or run this in R from the package's folder:", "",
       sprintf("`source(\"https://raw.githubusercontent.com/insightsurge/launchR/v%s/cli/github-setup.R\")`", kit_setting("kit_version")), "",
-      marker("root")), if (is.null(ctx$labels) || "epic" %in% ctx$labels) "epic" else "")
+      marker("root")), issue_label("epic", plan))
   } else {
     plan$root$number
   }
-  linked <- gh(c("api", sprintf("repos/%s/issues/%s/sub_issues", ctx$repo, root), "--paginate", "--jq", ".[].number"))$out
+  linked <- if (nzchar(root)) {
+    gh(c("api", sprintf("repos/%s/issues/%s/sub_issues", ctx$repo, root), "--paginate", "--jq", ".[].number"))$out
+  } else {
+    character()
+  }
   numbers <- character()
   for (item in plan$checklists) {
     number <- item$number
     if (item$action == "create") {
-      number <- create_issue(ctx, checklist_title(item$stage), item$lines)
+      number <- create_issue(ctx, checklist_title(item$stage), item$lines, issue_label("chore", plan))
     } else if (item$action == "update") {
       edit_issue(ctx, number, item$lines)
     }
     numbers[[item$stage]] <- as.character(number)
-    link_sub_issue(ctx, root, number, linked)
+    if (nzchar(root)) link_sub_issue(ctx, root, number, linked)
     if (item$close) {
       gh_must(c("issue", "close", number, "-R", ctx$repo, "--reason", "completed"))
       kit_pause(1)
@@ -372,12 +435,35 @@ apply_plan <- function(ctx, plan) {
 }
 
 cmd_github <- function(args) {
+  if (wants_help(args)) {
+    cat(
+      "Usage: Rscript cli/launchr.R github-setup [options]",
+      "",
+      "Creates labels, the root issue and stage checklists on GitHub from the package folder.",
+      "Options:",
+      "  --dry-run              Show what would change without changing GitHub",
+      "  --yes                  Make the changes without asking",
+      "  --repo owner/name      Target GitHub repository (default: current remote)",
+      "  --remove-other-labels  Also remove labels that aren't launchR's (except Dependabot's)",
+      "  --root ISSUE           Reuse an existing root issue (number or exact title), or none",
+      "  --no-root              Skip the root issue and leave checklists standalone",
+      "  --help, -h             Show this help and exit",
+      sep = "\n"
+    )
+    return(0L)
+  }
   if (!file.exists("DESCRIPTION")) {
     message("Run this from the package's folder.")
     return(1L)
   }
   rm(list = ls(kit_cache), envir = kit_cache)
-  ctx <- package_context(args)
+  ctx <- tryCatch(package_context(args), usage_error = function(e) {
+    message(conditionMessage(e))
+    NULL
+  })
+  if (is.null(ctx)) {
+    return(1L)
+  }
   if (!ctx$connected) {
     cat(ctx$why, "\n")
     if (has_flag(args, "yes")) {
