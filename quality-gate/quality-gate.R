@@ -74,7 +74,8 @@
 
 modes <- c("fast", "tests", "full", "lint", "nosuggests")
 
-# The gate's settings are Config/quality-gate/* fields in DESCRIPTION: coverage, tarball-mb, target, extra-dirs, website.
+# The gate's settings are Config/quality-gate/* fields in DESCRIPTION: coverage, tarball-mb, target, extra-dirs,
+# website.
 # Config/launchR/version is not the gate's: it records which launchR version set the package up.
 
 # TRUE when the package says it won't go to CRAN (Config/quality-gate/target: internal).
@@ -1771,7 +1772,10 @@ main <- function(args) {
   partial <- length(opts$steps) > 0 || !is.null(opts$filter) || (opts$no_coverage && mode %in% c("tests", "full"))
   out_dir <- if (is.null(opts$out)) default_out() else opts$out
   # Best effort: a clean-up that goes wrong never stops the gate.
-  cleaned <- tryCatch(clean_leftovers(out_dir), error = function(e) paste("Clean-up stopped part-way:", conditionMessage(e)))
+  cleaned <- tryCatch(
+    clean_leftovers(out_dir),
+    error = function(e) paste("Clean-up stopped part-way:", conditionMessage(e))
+  )
   run_dir <- run_folder(out_dir, mode)
   state <- new.env()
   state$statuses <- character()
