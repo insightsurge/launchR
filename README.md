@@ -194,11 +194,15 @@ When it has written the package, `new` prints a few next steps: open the folder,
 | `tests` | The tests once under covr, coverage, and a check that the lines the branch adds in `R/` are tested (JS and CSS lines are not counted) |
 | `full` | Everything above, plus R CMD check with tests, the built tarball, and the no-Suggests check |
 | `lint` | The quick static steps only |
-| `nosuggests` | R CMD check with only the hard dependencies installed |
+| `nosuggests` | R CMD check with only the hard dependencies available, as in CI |
 
 It prints one PASS, FAIL or SKIP line per step and exits 0 (all passed), 1 (a step failed), 2 (it could not judge the
 package) or 3 (only flaky tests failed). `Rscript quality-gate/quality-gate.R --help` lists the options. A generated
 package's `.github/workflows/README.md` shows how to run it without cloning launchR.
+
+A package with no website (a private one, say) can add `Config/quality-gate/website: none` to its `DESCRIPTION`: the
+pkgdown step then leaves out its URL check. On macOS and Linux, each run first clears what killed R sessions left in
+the system temp folder (old temporary folders, orphaned headless Chrome) and says what it removed.
 
 ## How your checks reach launchR
 
