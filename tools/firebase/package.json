@@ -1,8 +1,11 @@
 {
   "name": "launchr-firebase-deploy",
   "private": true,
-  "description": "Only firebase-tools, pinned, for deploy-site.yaml: installed with npm ci --ignore-scripts",
+  "description": "Only firebase-tools, pinned, for deploy-site.yaml: installed with npm ci --ignore-scripts. tar is overridden to 8 for security fixes; only App Hosting uses it, not hosting deploys",
   "dependencies": {
-    "firebase-tools": "15.34.2"
+    "firebase-tools": "15.39.0"
+  },
+  "overrides": {
+    "tar": "^8.1.7"
   }
 }
