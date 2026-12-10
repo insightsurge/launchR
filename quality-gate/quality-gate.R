@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# quality-gate version: 2026-11-04b
+# quality-gate version: 2026-12-10
 # Quality gate: one command that says whether an R package is ready: for CRAN by default, or for internal use.
 #
 #   Rscript <path to this file> [fast|tests|full|lint|nosuggests] [options]   (--help lists the options)
@@ -10,8 +10,8 @@
 #                   the check without Suggests
 #   lint            the quick static steps only: tools, style, docs in sync, \value, spelling
 #   nosuggests      R CMD check with only the hard dependencies on the library path (CI's no-suggests job). Base and
-#                   recommended packages in Suggests stay visible; any other Suggests package in R's own library
-#                   can't be hidden, so the step skips
+#                   recommended packages in Suggests stay visible; any other Suggests package in R's own library is
+#                   covered by an empty stand-in, so it can't be loaded
 #
 # In `tests` and `full` the suite runs ONCE, under covr, and the same run gives the test results and the coverage
 # (a package whose tests/ is not the standard testthat layout falls back to a plain run plus a separate covr run; plain
@@ -51,19 +51,30 @@
 #   Config/quality-gate/target: internal  cran (default), or internal for a package that won't go to CRAN: R CMD check
 #                                      then runs without --as-cran
 #   Config/quality-gate/extra-dirs: tools more folders to format-check and lint, comma separated (default: none)
+#   Config/quality-gate/website: none     the package has no website (a private package, say): the pkgdown step then
+#                                      leaves out its URL check (default: checked)
+#
+# The pkgdown step runs what pkgdown::check_pkgdown() checks, and reads NEWS.md as the website build does.
 #
 # Needs the R packages checkmate, cli, devtools, jsonlite and spelling, plus roxygen2, lintr, covr, testthat, withr
 # and pkgbuild for the steps that use them; the tools step names whatever is missing. The nosuggests mode needs only
 # checkmate, cli, jsonlite, pkgbuild, processx and rcmdcheck, so it runs where only the hard dependencies are installed.
 #
 # Writes to the package: devtools::document() may rewrite man/, NAMESPACE and DESCRIPTION (the docs step then fails
-# and names the files); --update-wordlist rewrites inst/WORDLIST. Outside the package it writes only to tempdir()
+# and names the files; the roxygen version field is put back as it was); --update-wordlist adds words to
+# inst/WORDLIST and removes none. Outside the package it writes only to tempdir()
 # and the run folder: <QUALITY_GATE_OUT>/<YYYYmmdd-HHMMSS>-<mode>, where QUALITY_GATE_OUT defaults to quality-gate/ in the
 # system temp folder (the parent of tempdir()).
+#
+# Clean-up (not on Windows): every run starts by removing what killed R sessions left in the system temp folder, and
+# prints one line saying what. It removes your own Rtmp* folders and Chrome profile folders untouched for 3 hours and
+# not in use, and run folders older than 3 days; it stops headless Chrome whose parent process is gone and whose
+# files are in the temp folder. It never touches other headless Chrome, your own Chrome or its com.google.Chrome.*
+# folders.
 
 modes <- c("fast", "tests", "full", "lint", "nosuggests")
 
-# The gate's settings are Config/quality-gate/* fields in DESCRIPTION: coverage, tarball-mb, target, extra-dirs.
+# The gate's settings are Config/quality-gate/* fields in DESCRIPTION: coverage, tarball-mb, target, extra-dirs, website.
 # Config/launchR/version is not the gate's: it records which launchR version set the package up.
 
 # TRUE when the package says it won't go to CRAN (Config/quality-gate/target: internal).
@@ -89,7 +100,9 @@ read_settings <- function() {
   for (dir in extra_dirs) {
     checkmate::assert_directory_exists(dir, .var.name = "Config/quality-gate/extra-dirs")
   }
-  list(coverage = coverage, tarball_mb = tarball_mb, extra_dirs = extra_dirs)
+  website <- setting("website", "")
+  checkmate::assert_choice(website, c("", "none"), .var.name = "Config/quality-gate/website")
+  list(coverage = coverage, tarball_mb = tarball_mb, extra_dirs = extra_dirs, website = website != "none")
 }
 
 # What this package uses, which decides the steps that run and the tools they need.
@@ -170,6 +183,154 @@ run_folder <- function(parent, mode) {
 
 default_out <- function() {
   Sys.getenv("QUALITY_GATE_OUT", file.path(dirname(tempdir()), "quality-gate"))
+}
+
+# The clean-up of what killed or timed-out R sessions leave behind.
+
+# `ps -o etime` ([[dd-]hh:]mm:ss) in seconds.
+elapsed_seconds <- function(etime) {
+  vapply(
+    strsplit(etime, "[-:]"),
+    function(x) {
+      x <- rev(as.numeric(x))
+      sum(x * c(1, 60, 3600, 86400)[seq_along(x)])
+    },
+    numeric(1)
+  )
+}
+
+# Every process as pid, ppid, when it started and its command line.
+process_table <- function() {
+  out <- system2("ps", c("-A", "-ww", "-o", "pid=,ppid=,etime=,args="), stdout = TRUE)
+  now <- as.numeric(Sys.time())
+  found <- regmatches(out, regexec("^\\s*([0-9]+)\\s+([0-9]+)\\s+([0-9:-]+)\\s+(.*)$", out))
+  # No rows would mean no process list to judge "in use" by, so nothing may be removed.
+  stopifnot("ps listed no processes" = any(lengths(found) == 5L))
+  found <- do.call(rbind, found[lengths(found) == 5L])
+  data.frame(
+    pid = as.integer(found[, 2]),
+    ppid = as.integer(found[, 3]),
+    started = now - elapsed_seconds(found[, 4]),
+    command = found[, 5]
+  )
+}
+
+# Headless Chrome left behind by a process that is gone (its parent is now process 1), with its files in the temp
+# folder. The user's own Chrome has no --headless; a running test's Chrome still has its parent.
+orphaned_chrome <- function(processes, temp) {
+  checkmate::assert_data_frame(processes)
+  checkmate::assert_character(temp, min.len = 1)
+  command <- processes$command
+  program <- sub(" --.*$", "", command)
+  names <- "(Google Chrome( for Testing| Helper[^/]*)?|[Cc]hromium|chrome|headless_shell|chrome-headless-shell)"
+  chrome <- grepl(paste0("^/.*", names, "$"), program)
+  headless <- grepl(" --headless(=[a-z]+)?( |$)", command) | grepl("(headless_shell|chrome-headless-shell)$", program)
+  ours <- Reduce(`|`, lapply(temp, function(dir) {
+    grepl(paste0("--user-data-dir=", dir, "/"), command, fixed = TRUE) |
+      grepl(paste0("--crash-dumps-dir=", dir, "/"), command, fixed = TRUE)
+  }))
+  processes$pid[processes$ppid == 1L & chrome & headless & ours]
+}
+
+# When each folder was created, in seconds; NA where the system doesn't say.
+birth_times <- function(paths) {
+  if (length(paths) == 0) {
+    return(numeric())
+  }
+  format <- if (Sys.info()[["sysname"]] == "Darwin") c("-f", "%B") else c("-c", "%W")
+  vapply(
+    paths,
+    function(path) {
+      out <- suppressWarnings(system2("stat", c(format, shQuote(path)), stdout = TRUE, stderr = FALSE))
+      value <- suppressWarnings(as.numeric(out[1]))
+      if (is.na(value) || value <= 0) NA_real_ else value
+    },
+    numeric(1),
+    USE.NAMES = FALSE
+  )
+}
+
+# The temp folders to remove: the user's own Rtmp* folders and Chrome profiles that nothing has changed for `hours`
+# and that no process uses. A running R session's tempdir() may be idle for longer: R makes it as it starts, so a
+# folder created within a minute after a running process started is kept.
+stale_temp_folders <- function(temp, processes, hours = 3) {
+  checkmate::assert_directory_exists(temp)
+  checkmate::assert_data_frame(processes)
+  dirs <- list.files(temp, full.names = TRUE, all.files = TRUE, no.. = TRUE)
+  dirs <- dirs[dir.exists(dirs) & !nzchar(Sys.readlink(dirs))]
+  info <- file.info(dirs, extra_cols = TRUE)
+  mine <- is.null(info$uid) | info$uid %in% file.info(tempdir(), extra_cols = TRUE)$uid
+  limit <- Sys.time() - hours * 3600
+  dirs <- dirs[mine & !is.na(info$mtime) & info$mtime < limit]
+  profile <- file.exists(file.path(dirs, "Local State")) | file.exists(file.path(dirs, "profile", "Local State"))
+  rtmp <- grepl("^Rtmp[A-Za-z0-9]{6}$", basename(dirs))
+  keep <- (rtmp | profile) & !basename(dirs) %in% c(basename(tempdir()), "quality-gate") &
+    !grepl("^(\\.?com\\.google|\\.?org\\.chromium)", basename(dirs))
+  dirs <- dirs[keep]
+  idle <- vapply(
+    dirs,
+    function(dir) {
+      inside <- list.files(dir, full.names = TRUE, all.files = TRUE, no.. = TRUE)
+      !any(file.mtime(inside) >= limit, na.rm = TRUE)
+    },
+    logical(1),
+    USE.NAMES = FALSE
+  )
+  dirs <- dirs[idle]
+  used <- vapply(dirs, function(dir) any(grepl(basename(dir), processes$command, fixed = TRUE)), logical(1))
+  dirs <- dirs[!used]
+  born <- birth_times(dirs)
+  session <- grepl("^Rtmp", basename(dirs))
+  live <- vapply(
+    born,
+    function(b) is.na(b) || any(processes$started >= b - 60 & processes$started <= b + 3),
+    logical(1)
+  )
+  dirs[!(session & live)]
+}
+
+# Run folders older than `days` (their logs are kept that long to be read); flakes.tsv stays.
+old_run_folders <- function(parent, days = 3) {
+  checkmate::assert_string(parent)
+  dirs <- list.files(parent, full.names = TRUE)
+  pattern <- paste0("^[0-9]{8}-[0-9]{6}-(", paste(modes, collapse = "|"), ")(-[0-9]+)?$")
+  dirs <- dirs[grepl(pattern, basename(dirs)) & dir.exists(dirs)]
+  dirs[which(file.mtime(dirs) < Sys.time() - days * 86400)]
+}
+
+# Removes the leftovers and returns the line saying what was removed; NULL on Windows. `dry_run` only lists them.
+# Nothing outside the system temp folder is touched, so run folders kept elsewhere (QUALITY_GATE_OUT, --out) stay.
+clean_leftovers <- function(out_dir, temp = dirname(tempdir()), dry_run = FALSE) {
+  checkmate::assert_string(out_dir)
+  checkmate::assert_directory_exists(temp)
+  checkmate::assert_flag(dry_run)
+  if (.Platform$OS.type == "windows") {
+    return(NULL)
+  }
+  # macOS names the same folder /var/... and /private/var/..., and a command line may hold either.
+  real <- normalizePath(temp)
+  names <- unique(c(sub("/$", "", temp), real, sub("^/private", "", real)))
+  processes <- process_table()
+  chrome <- orphaned_chrome(processes, names)
+  if (!dry_run && length(chrome) > 0) {
+    tools::pskill(chrome, tools::SIGTERM)
+    Sys.sleep(1)
+    tools::pskill(intersect(orphaned_chrome(process_table(), names), chrome), tools::SIGKILL)
+    processes <- process_table()
+  }
+  folders <- stale_temp_folders(real, processes)
+  inside <- startsWith(normalizePath(out_dir, mustWork = FALSE), paste0(real, "/"))
+  runs <- if (inside) old_run_folders(out_dir) else character()
+  if (dry_run) {
+    return(c(paste("chrome", chrome, recycle0 = TRUE), folders, runs))
+  }
+  unlink(c(folders, runs), recursive = TRUE)
+  sprintf(
+    "Clean-up: removed %d old temp folder(s) and %d old run folder(s), stopped %d orphaned headless Chrome process(es)",
+    sum(!file.exists(folders)),
+    sum(!file.exists(runs)),
+    length(chrome)
+  )
 }
 
 # Runs `fun`, sending its printed output and messages to the log file.
@@ -266,6 +427,21 @@ docs_snapshot <- function() {
   stats::setNames(c(hashes, paste(desc, collapse = "\n")), c(files, "DESCRIPTION"))
 }
 
+# DESCRIPTION's lines with the roxygen version fields as they were in `before`: document() writes the installed
+# roxygen2's version there, a change nobody asked for. Plain base R, for tests.
+keep_roxygen_version <- function(before, after) {
+  field <- "^(RoxygenNote|Config/roxygen2/version):"
+  if (identical(before[!grepl(field, before)], after[!grepl(field, after)])) {
+    return(before)
+  }
+  old <- before[grepl(field, before)]
+  at <- grep(field, after)
+  if (length(at) == 0) {
+    return(c(after, old))
+  }
+  c(after[seq_len(at[1] - 1L)], old, after[-c(seq_len(at[1] - 1L), at)])
+}
+
 step_docs <- function(uses, log) {
   checkmate::assert_list(uses, types = "logical")
   checkmate::assert_string(log)
@@ -273,6 +449,17 @@ step_docs <- function(uses, log) {
     return(result("SKIP", "the package doesn't use roxygen2"))
   }
   before <- docs_snapshot()
+  description <- readLines("DESCRIPTION", warn = FALSE)
+  bytes <- readBin("DESCRIPTION", "raw", file.size("DESCRIPTION"))
+  on.exit({
+    written <- readLines("DESCRIPTION", warn = FALSE)
+    kept <- keep_roxygen_version(description, written)
+    if (identical(kept, description)) {
+      writeBin(bytes, "DESCRIPTION") # byte for byte, line endings included
+    } else if (!identical(kept, written)) {
+      writeLines(kept, "DESCRIPTION", useBytes = TRUE)
+    }
+  })
   run_logged(function() devtools::document(quiet = TRUE), log)
   after <- docs_snapshot()
   changed <- union(setdiff(names(after), names(before)), setdiff(names(before), names(after)))
@@ -367,6 +554,17 @@ step_value <- function(log) {
   result("PASS", paste(length(exports), "exported functions"))
 }
 
+# Adds words to inst/WORDLIST and removes none (spelling::update_wordlist() also drops the words it finds unused).
+# Sorted as spelling writes it.
+add_to_wordlist <- function(words, path = "inst/WORDLIST") {
+  checkmate::assert_character(words, any.missing = FALSE)
+  checkmate::assert_string(path)
+  old <- if (file.exists(path)) readLines(path, warn = FALSE, encoding = "UTF-8") else character()
+  dir.create(dirname(path), showWarnings = FALSE, recursive = TRUE)
+  all <- sort(unique(enc2utf8(c(old[nzchar(old)], words))), method = "radix")
+  writeLines(all, path, useBytes = TRUE)
+}
+
 step_spelling <- function(update, log, command = "the gate with --update-wordlist") {
   checkmate::assert_flag(update)
   checkmate::assert_string(log)
@@ -377,14 +575,14 @@ step_spelling <- function(update, log, command = "the gate with --update-wordlis
   }
   run_logged(function() print(words), log) # nolint: undesirable_function_linter. Full report for the log.
   if (update) {
-    run_logged(function() spelling::update_wordlist(".", confirm = FALSE), log)
+    add_to_wordlist(words$word)
     return(result("PASS", paste0("added to inst/WORDLIST (review before committing): ", toString(words$word))))
   }
   result(
     "FAIL",
     paste0(
       "unknown words: ", toString(words$word), "; fix them, or accept them as written with `", command,
-      " --update-wordlist` (or spelling::update_wordlist() in R), then review inst/WORDLIST"
+      " --update-wordlist` (it only adds), then review inst/WORDLIST"
     )
   )
 }
@@ -1046,8 +1244,11 @@ step_skip_reason <- function(step, uses) {
   )
 }
 
-step_pkgdown <- function(uses, log) {
+# What pkgdown::check_pkgdown() checks, one part at a time so the URL part can be left out, plus NEWS.md: the
+# website build rejects some (a bullet that runs into the first version heading, say) that check_pkgdown() never reads.
+step_pkgdown <- function(uses, settings, log) {
   checkmate::assert_list(uses, types = "logical")
+  checkmate::assert_list(settings)
   checkmate::assert_string(log)
   if (!uses$pkgdown) {
     return(result("SKIP", "no _pkgdown.yml"))
@@ -1055,8 +1256,30 @@ step_pkgdown <- function(uses, log) {
   if (!requireNamespace("pkgdown", quietly = TRUE)) {
     return(result("SKIP", "pkgdown isn't installed"))
   }
-  run_logged(function() pkgdown::check_pkgdown(), log)
-  result("PASS", "no problems")
+  parts <- c(if (settings$website) "check_urls", "data_open_graph", "data_articles_index", "data_reference_index")
+  news <- file.exists("NEWS.md")
+  pandoc <- news && requireNamespace("rmarkdown", quietly = TRUE) && rmarkdown::pandoc_available()
+  parts <- c(parts, if (pandoc) "data_news")
+  ns <- asNamespace("pkgdown")
+  unknown <- parts[!vapply(parts, exists, logical(1), envir = ns, inherits = FALSE)]
+  if (length(unknown) > 0) {
+    return(result("FAIL", paste0("this pkgdown version has no ", toString(unknown), ": the gate needs an update")))
+  }
+  run_logged(
+    function() {
+      # cran_dates would look up the package on CRAN, over the network.
+      pkg <- pkgdown::as_pkgdown(".", override = list(news = list(cran_dates = FALSE)))
+      for (part in parts) {
+        get(part, envir = ns)(pkg)
+      }
+    },
+    log
+  )
+  notes <- c(
+    if (!settings$website) "URL check skipped (Config/quality-gate/website: none)",
+    if (news && !pandoc) "NEWS.md not checked (pandoc or rmarkdown is missing)"
+  )
+  result("PASS", paste(c("no problems", notes), collapse = "; "))
 }
 
 # The package names in DESCRIPTION fields such as Imports, without R and without version limits.
@@ -1097,7 +1320,7 @@ nosuggests_library <- function(dir, uses) {
   structure(lib, linked = length(needed))
 }
 
-# The Suggests that the no-Suggests check can't hide: those in R's own library (`in_r_library(pkg)` is TRUE), leaving
+# The Suggests that the no-Suggests check must mask: those in R's own library (`in_r_library(pkg)` is TRUE), leaving
 # out what is linked in on purpose and what ships with R (`shipped`: base and recommended packages). Plain base R, so
 # tests/cli-tests.R can call it without the gate's packages.
 suggests_in_r_library <- function(suggests, linked, shipped, in_r_library) {
@@ -1129,6 +1352,23 @@ missing_package_skips <- function(lines) {
   vapply(split(counts, vapply(found, function(x) x[[2]], character(1))), sum, integer(1))
 }
 
+# R's own library is always on the library path. A stand-in of the same name earlier on the path, with a package's
+# metadata and nothing to load, is found first: requireNamespace() is FALSE and `pkg::fn()` errors. The metadata is
+# what R CMD check reads from every Suggests package it finds (it stops without a maintainer or Meta/package.rds).
+# A guard written with system.file() or installed.packages() still sees the stand-in, and fails here.
+mask_packages <- function(lib, pkgs) {
+  checkmate::assert_directory_exists(lib, access = "w")
+  checkmate::assert_character(pkgs, any.missing = FALSE)
+  for (pkg in pkgs) {
+    dir.create(file.path(lib, pkg, "Meta"), recursive = TRUE)
+    fields <- c(Package = pkg, Version = "0.0", Maintainer = "Stand-in <stand-in@example.invalid>")
+    writeLines(paste0(names(fields), ": ", fields), file.path(lib, pkg, "DESCRIPTION"))
+    built <- list(R = getRversion(), Platform = "", OStype = .Platform$OS.type)
+    saveRDS(list(DESCRIPTION = fields, Built = built), file.path(lib, pkg, "Meta", "package.rds"))
+  }
+  invisible(lib)
+}
+
 # R CMD check as CI's no-suggests job runs it, without installing anything: only the hard dependencies are on
 # the library path, `_R_CHECK_FORCE_SUGGESTS_` is false and NOT_CRAN is unset, as on CRAN. An example, vignette or R
 # code that uses a Suggests package without guarding it fails here. A test doesn't: recent testthat (3.3 does) skips a
@@ -1141,31 +1381,19 @@ step_nosuggests <- function(uses, run_dir, log) {
   if (is.null(lib)) {
     return(result("SKIP", "symlinks can't be made here (on Windows they may need privileges)"))
   }
-  # R's own library is always on the library path, so a Suggests package installed there can't be hidden. Base and
-  # recommended packages (tools, utils, MASS, ...) ship with R and are always there, so they stay visible and the check
-  # runs. Any other package there (as conda, some Docker images and R installed from CRAN's macOS installer do) makes
-  # a PASS meaningless, so the step skips.
+  # Base and recommended packages (tools, utils, MASS, ...) ship with R and stay visible. Any other Suggests package
+  # in R's own library (as conda, some Docker images and R installed from CRAN's macOS installer have) is masked.
   shipped <- rownames(utils::installed.packages(lib.loc = .Library, priority = c("base", "recommended")))
   suggests <- description_packages("Suggests")
   with_r <- intersect(suggests, shipped)
-  visible <- suggests_in_r_library(
+  masked <- suggests_in_r_library(
     suggests,
     linked = list.files(lib),
     shipped = shipped,
     in_r_library = function(pkg) length(find.package(pkg, .Library, quiet = TRUE)) > 0
   )
-  if (length(visible) > 0) {
-    return(
-      result(
-        "SKIP",
-        paste0(
-          "Suggests installed in R's own library (", .Library, ") can't be hidden: ", toString(visible),
-          ". A second copy in a user library doesn't help; to run this check, run it where they are installed only in",
-          " a user library, as CI does"
-        )
-      )
-    )
-  }
+  linked <- attr(lib, "linked")
+  mask_packages(lib, masked)
   tarball <- run_logged(function() pkgbuild::build(dest_path = run_dir, quiet = TRUE), log)
   check_dir <- file.path(run_dir, "nosuggests-check")
   dir.create(check_dir)
@@ -1208,7 +1436,7 @@ step_nosuggests <- function(uses, run_dir, log) {
     lengths(regmatches(res$notes, gregexpr("\n", res$notes))) <= 2
   res$notes <- res$notes[!expected]
   out <- check_result(res, log)
-  unavailable <- check_log_unavailable(readLines(check_log, warn = FALSE))
+  unavailable <- union(check_log_unavailable(readLines(check_log, warn = FALSE)), masked)
   hidden <- if (length(unavailable) > 0) paste0("; hidden: ", toString(unavailable)) else ""
   rout <- list.files(file.path(dirname(check_log), "tests"), pattern = "\\.Rout(\\.fail)?$", full.names = TRUE)
   skips <- missing_package_skips(unlist(lapply(rout, readLines, warn = FALSE)))
@@ -1221,7 +1449,7 @@ step_nosuggests <- function(uses, run_dir, log) {
   kept <- if (length(with_r) > 0) paste0("; left visible, as they ship with R: ", toString(with_r)) else ""
   result(
     out$status,
-    paste0(out$detail, " (", attr(lib, "linked"), " packages on the library path", hidden, kept, ")")
+    paste0(out$detail, " (", linked, " packages on the library path", hidden, kept, ")")
   )
 }
 
@@ -1269,7 +1497,7 @@ run_step <- function(step, mode, update, uses, settings, run_dir, log, state) {
       lintr = step_lintr(uses, settings, log),
       value = step_value(log),
       spelling = step_spelling(update, log, gate_command(mode)),
-      pkgdown = step_pkgdown(uses, log),
+      pkgdown = step_pkgdown(uses, settings, log),
       check_fast = step_check(tests = FALSE, log),
       tests = step_tests(uses, run_dir, log, state),
       coverage = step_coverage(uses, settings, log, state),
@@ -1391,7 +1619,7 @@ usage_lines <- c(
   "  --no-retry     do not re-run failing test files once",
   "  --out DIR      the folder for the run folders (default: QUALITY_GATE_OUT, else quality-gate/ in the system temp folder)",
   "  --list         show the steps of each mode and which ones this package would skip, then stop",
-  "  --update-wordlist  add the unknown words found by the spelling step to inst/WORDLIST",
+  "  --update-wordlist  add the unknown words found by the spelling step to inst/WORDLIST (removes none)",
   "  --help         this text",
   "",
   "Exit codes: 0 every step passed or skipped; 1 a step failed; 2 usage, settings or tools problem (the gate could",
@@ -1541,7 +1769,10 @@ main <- function(args) {
   }
   # --no-coverage leaves out what CI's coverage job measures, so in the modes that measure it the run is partial too.
   partial <- length(opts$steps) > 0 || !is.null(opts$filter) || (opts$no_coverage && mode %in% c("tests", "full"))
-  run_dir <- run_folder(if (is.null(opts$out)) default_out() else opts$out, mode)
+  out_dir <- if (is.null(opts$out)) default_out() else opts$out
+  # Best effort: a clean-up that goes wrong never stops the gate.
+  cleaned <- tryCatch(clean_leftovers(out_dir), error = function(e) paste("Clean-up stopped part-way:", conditionMessage(e)))
+  run_dir <- run_folder(out_dir, mode)
   state <- new.env()
   state$statuses <- character()
   state$mode <- mode
@@ -1552,6 +1783,9 @@ main <- function(args) {
   rows <- data.frame(step = character(), status = character(), seconds = numeric(), detail = character())
   versions <- NULL
   cli::cli_h1("Quality gate: {mode}")
+  if (!is.null(cleaned)) {
+    cli::cat_line(cleaned)
+  }
   cli::cat_line("Run folder: ", run_dir)
   ran <- steps_for(mode)
   if (length(opts$steps) > 0) {
@@ -1597,8 +1831,8 @@ main <- function(args) {
   if (!"nosuggests" %in% ran && length(description_packages("Suggests")) > 0) {
     cli::cat_line(
       "NOTE nosuggests: not run in mode '", mode, "'. An example or vignette that uses a Suggests package without ",
-      "guarding it passes here and fails in CI's no-suggests job; run `", gate_command("nosuggests"), "` where ",
-      "Suggests are not in R's own library, or treat CI as the proof."
+      "guarding it passes here and fails in CI's no-suggests job; run `", gate_command("nosuggests"), "` to ",
+      "check that here."
     )
   }
   cli::cat_line("All steps passed (", sum(statuses == "SKIP"), " skipped)", if (partial) "; partial run." else ".")
