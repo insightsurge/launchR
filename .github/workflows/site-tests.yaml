@@ -1,12 +1,15 @@
 # launchR's own checks on every pull request (not a check that packages call): the site works in a browser the way a
 # visitor uses it, and the site and the command line still make the same packages. A change that breaks the form or a
 # zip then fails here before it reaches the live site. The workflows and actions that packages call are linted here too
-# (actionlint for mistakes, caller compatibility, zizmor for security problems).
+# (actionlint for mistakes, caller compatibility, zizmor for security problems). A weekly schedule runs the gate matrix
+# alone and skips the other jobs.
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    - cron: "23 4 * * 1"   # Mondays at 04:23 UTC (an odd minute, so GitHub doesn't delay it at a round hour); gate-matrix only
   workflow_dispatch:
 
 name: site-tests
@@ -22,6 +25,7 @@ concurrency:
 jobs:
   browser:
     # Builds the site and runs site/tests/*.spec.js with Playwright against the built site; then checks the zip.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -61,6 +65,7 @@ jobs:
 
   routes:
     # The site's engine and the command line build the same files for every plan; the command line's own tests.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -98,6 +103,7 @@ jobs:
     # Settings: .github/actionlint.yaml and .github/zizmor.yml. Both tools are pinned to an exact version and the
     # downloads are checked against a SHA-256, so a new release cannot change the result by itself; raise them on
     # purpose (and in CONTRIBUTING.md).
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
