@@ -783,6 +783,14 @@ expect(!gate_env$standard_tests_layout(layout_of(dirs = "fixtures")), "single ru
 expect(!gate_env$standard_tests_layout(layout_of(dirs = "README.md")), "single run: a folder named like a .md file switches it off")
 expect(!gate_env$standard_tests_layout(layout_of(c("README.md", "extra.R"))), "single run: an .R file switches it off, README.md or not")
 expect(!gate_env$standard_tests_layout(layout_of("data.csv")), "single run: a non-.md file switches it off")
+if (requireNamespace("checkmate", quietly = TRUE)) {
+  lint_pkgs <- gate_env$required_packages(
+    "lint",
+    list(roxygen = TRUE, lintr = TRUE, air = TRUE, biome = TRUE, tests = TRUE, testthat = TRUE, pkgdown = TRUE)
+  )
+  expect(all(c("checkmate", "cli", "devtools", "jsonlite", "spelling", "roxygen2", "lintr") %in% lint_pkgs) &&
+    !"pkgdown" %in% lint_pkgs, "lint mode requires jsonlite and the lint tools, not pkgdown")
+}
 if (requireNamespace("covr", quietly = TRUE) && requireNamespace("checkmate", quietly = TRUE)) {
   # single_run_ok() reads tests/ from the working directory.
   single_run_in <- function(tests) {

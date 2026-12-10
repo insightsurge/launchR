@@ -62,6 +62,7 @@ The coverage check decides on its own. To also show coverage on Codecov:
 - **The CI report comment:** each check that reports has `ci-report: true` under `with:`. Set it to `false` in every
   one of those files to leave the comment out; each run still shows its results on its own page under Actions.
 - **Keep the `permissions:` block as it is:** a check that reports on pull requests needs what it lists, or it stops before it starts.
+- **When `lint` needs an optional package for its docs** (such as `@inheritParams` from a `Suggests` package): `lint` installs hard dependencies only by default; list the extra package under `Config/Needs/lint:` in `DESCRIPTION`, or set `suggests: true` under `with:` in `lint.yaml` to install all `Suggests`.
 - **First GitHub Pages deploy:** if the first `pkgdown` run after switching Pages on fails at the deploy step with a
   `github-pages` artifact error, start a fresh run (push a commit or click Run workflow) rather than re-running the
   failed job.

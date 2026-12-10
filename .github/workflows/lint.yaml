@@ -9,6 +9,10 @@ on:
         description: Post the CI report comment on pull requests (one comment for every check that reports); false leaves it out, and each run's results stay in its job summary
         type: boolean
         default: true
+      suggests:
+        description: Install Suggests packages too; false installs only hard dependencies and Config/Needs/lint (set to true if docs inherit or evaluate from Suggests)
+        type: boolean
+        default: false
 
 name: lint
 
@@ -63,9 +67,21 @@ jobs:
         with:
           use-public-rspm: true
 
+      # Hard dependencies plus what the gate's lint mode loads (required_packages() and write_gate_json() in
+      # quality-gate/quality-gate.R), and Config/Needs/lint. roxygen2::roxygenise() does not run @examples, and
+      # @importFrom, R6 and S7 classes belong in Imports; packages whose docs @inheritParams or @eval from a Suggests
+      # package can list it in Config/Needs/lint in DESCRIPTION or pass suggests: true.
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::devtools, any::roxygen2, any::lintr, any::spelling, any::checkmate, any::cli
+          dependencies: ${{ inputs.suggests && '"all"' || '"hard"' }}
+          extra-packages: |
+            any::checkmate
+            any::cli
+            any::devtools
+            any::jsonlite
+            any::lintr
+            any::roxygen2
+            any::spelling
           needs: lint
 
       - name: Gate (lint mode)

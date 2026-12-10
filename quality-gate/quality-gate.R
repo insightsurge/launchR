@@ -520,7 +520,8 @@ exported_functions <- function(log) {
   checkmate::assert_string(log)
   pkg <- read.dcf("DESCRIPTION", fields = "Package")[[1]]
   if (!isNamespaceLoaded(pkg)) {
-    run_logged(function() devtools::load_all(quiet = TRUE), log)
+    # Skip testthat and test helpers (as roxygen2 does), so lint mode works without Suggests installed.
+    run_logged(function() devtools::load_all(quiet = TRUE, helpers = FALSE, attach_testthat = FALSE), log)
   }
   ns <- asNamespace(pkg)
   own <- function(name) {
