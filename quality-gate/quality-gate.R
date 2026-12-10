@@ -200,25 +200,27 @@ elapsed_seconds <- function(etime) {
   )
 }
 
-# Every process as pid, ppid, when it started and its command line.
+# Every process as uid, pid, ppid, when it started and its command line.
 process_table <- function() {
-  out <- system2("ps", c("-A", "-ww", "-o", "pid=,ppid=,etime=,args="), stdout = TRUE)
+  out <- system2("ps", c("-A", "-ww", "-o", "uid=,pid=,ppid=,etime=,args="), stdout = TRUE)
   now <- as.numeric(Sys.time())
-  found <- regmatches(out, regexec("^\\s*([0-9]+)\\s+([0-9]+)\\s+([0-9:-]+)\\s+(.*)$", out))
+  found <- regmatches(out, regexec("^\\s*([0-9]+)\\s+([0-9]+)\\s+([0-9]+)\\s+([0-9:-]+)\\s+(.*)$", out))
   # No rows would mean no process list to judge "in use" by, so nothing may be removed.
-  stopifnot("ps listed no processes" = any(lengths(found) == 5L))
-  found <- do.call(rbind, found[lengths(found) == 5L])
+  stopifnot("ps listed no processes" = any(lengths(found) == 6L))
+  found <- do.call(rbind, found[lengths(found) == 6L])
   data.frame(
-    pid = as.integer(found[, 2]),
-    ppid = as.integer(found[, 3]),
-    started = now - elapsed_seconds(found[, 4]),
-    command = found[, 5]
+    uid = as.integer(found[, 2]),
+    pid = as.integer(found[, 3]),
+    ppid = as.integer(found[, 4]),
+    started = now - elapsed_seconds(found[, 5]),
+    command = found[, 6]
   )
 }
 
 # Headless Chrome left behind by a process that is gone (its parent is now process 1), with its files in the temp
-# folder. The user's own Chrome has no --headless; a running test's Chrome still has its parent.
-orphaned_chrome <- function(processes, temp) {
+# folder. The user's own Chrome has no --headless; a running test's Chrome still has its parent. Only processes of
+# `uid`, by default the user running the gate.
+orphaned_chrome <- function(processes, temp, uid = processes$uid[processes$pid == Sys.getpid()]) {
   checkmate::assert_data_frame(processes)
   checkmate::assert_character(temp, min.len = 1)
   command <- processes$command
@@ -230,7 +232,7 @@ orphaned_chrome <- function(processes, temp) {
     grepl(paste0("--user-data-dir=", dir, "/"), command, fixed = TRUE) |
       grepl(paste0("--crash-dumps-dir=", dir, "/"), command, fixed = TRUE)
   }))
-  processes$pid[processes$ppid == 1L & chrome & headless & ours]
+  processes$pid[processes$uid %in% uid & processes$ppid == 1L & chrome & headless & ours]
 }
 
 # When each folder was created, in seconds; NA where the system doesn't say.
@@ -268,11 +270,13 @@ stale_temp_folders <- function(temp, processes, hours = 3) {
   keep <- (rtmp | profile) & !basename(dirs) %in% c(basename(tempdir()), "quality-gate") &
     !grepl("^(\\.?com\\.google|\\.?org\\.chromium)", basename(dirs))
   dirs <- dirs[keep]
+  # Anything changed at any depth counts (a reused Chrome profile writes deep inside); a folder find can't read is kept.
   idle <- vapply(
     dirs,
     function(dir) {
-      inside <- list.files(dir, full.names = TRUE, all.files = TRUE, no.. = TRUE)
-      !any(file.mtime(inside) >= limit, na.rm = TRUE)
+      args <- c(shQuote(dir), "-mmin", paste0("-", ceiling(hours * 60)), "-print", "-quit")
+      recent <- suppressWarnings(system2("find", args, stdout = TRUE, stderr = FALSE))
+      length(recent) == 0 && is.null(attr(recent, "status"))
     },
     logical(1),
     USE.NAMES = FALSE
@@ -284,7 +288,7 @@ stale_temp_folders <- function(temp, processes, hours = 3) {
   session <- grepl("^Rtmp", basename(dirs))
   live <- vapply(
     born,
-    function(b) is.na(b) || any(processes$started >= b - 60 & processes$started <= b + 3),
+    function(b) is.na(b) || any(processes$started >= b - 60 & processes$started <= b + 3, na.rm = TRUE),
     logical(1)
   )
   dirs[!(session & live)]
@@ -317,8 +321,10 @@ clean_leftovers <- function(out_dir, temp = dirname(tempdir()), dry_run = FALSE)
     tools::pskill(chrome, tools::SIGTERM)
     Sys.sleep(1)
     tools::pskill(intersect(orphaned_chrome(process_table(), names), chrome), tools::SIGKILL)
+    Sys.sleep(0.5)
     processes <- process_table()
   }
+  stopped <- sum(!chrome %in% processes$pid)
   folders <- stale_temp_folders(real, processes)
   inside <- startsWith(normalizePath(out_dir, mustWork = FALSE), paste0(real, "/"))
   runs <- if (inside) old_run_folders(out_dir) else character()
@@ -330,7 +336,7 @@ clean_leftovers <- function(out_dir, temp = dirname(tempdir()), dry_run = FALSE)
     "Clean-up: removed %d old temp folder(s) and %d old run folder(s), stopped %d orphaned headless Chrome process(es)",
     sum(!file.exists(folders)),
     sum(!file.exists(runs)),
-    length(chrome)
+    stopped
   )
 }
 
@@ -1345,9 +1351,11 @@ check_log_unavailable <- function(lines) {
 }
 
 # How many tests testthat skipped because a package isn't installed, by package, from the test output
-# ("{shiny} is not installed. (3): ..." in the skipped-tests list). Plain base R, for tests/cli-tests.R.
+# ("{shiny} is not installed. (3): ..." in the skipped-tests list, or "cannot be loaded" for a masked package). Plain
+# base R, for tests/cli-tests.R.
 missing_package_skips <- function(lines) {
-  found <- regmatches(lines, regexec("\\{([^}]+)\\} is not installed\\.? \\(([0-9]+)\\)", lines))
+  pattern <- "\\{([^}]+)\\} (?:is not installed|cannot be loaded)\\.? \\(([0-9]+)\\)"
+  found <- regmatches(lines, regexec(pattern, lines, perl = TRUE))
   found <- found[lengths(found) == 3L]
   counts <- vapply(found, function(x) as.integer(x[[3]]), integer(1))
   vapply(split(counts, vapply(found, function(x) x[[2]], character(1))), sum, integer(1))
@@ -1355,7 +1363,8 @@ missing_package_skips <- function(lines) {
 
 # R's own library is always on the library path. A stand-in of the same name earlier on the path, with a package's
 # metadata and nothing to load, is found first: requireNamespace() is FALSE and `pkg::fn()` errors. The metadata is
-# what R CMD check reads from every Suggests package it finds (it stops without a maintainer or Meta/package.rds).
+# what R CMD check reads from every Suggests package it finds (it stops without a maintainer or Meta/package.rds), plus
+# the real help index, which its check of \link[pkg]{topic} reads.
 # A guard written with system.file() or installed.packages() still sees the stand-in, and fails here.
 mask_packages <- function(lib, pkgs) {
   checkmate::assert_directory_exists(lib, access = "w")
@@ -1366,6 +1375,17 @@ mask_packages <- function(lib, pkgs) {
     writeLines(paste0(names(fields), ": ", fields), file.path(lib, pkg, "DESCRIPTION"))
     built <- list(R = getRversion(), Platform = "", OStype = .Platform$OS.type)
     saveRDS(list(DESCRIPTION = fields, Built = built), file.path(lib, pkg, "Meta", "package.rds"))
+    dir.create(file.path(lib, pkg, "help"))
+    index <- file.path("help", "paths.rds")
+    for (file in c(file.path("Meta", "Rd.rds"), index)) {
+      real <- file.path(.Library, pkg, file)
+      if (file.exists(real)) {
+        file.copy(real, file.path(lib, pkg, file))
+      }
+    }
+    if (!file.exists(file.path(lib, pkg, index))) {
+      saveRDS(character(), file.path(lib, pkg, index))
+    }
   }
   invisible(lib)
 }
