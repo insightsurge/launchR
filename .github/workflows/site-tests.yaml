@@ -77,10 +77,12 @@ jobs:
           use-public-rspm: true
 
       - uses: r-lib/actions/setup-r-dependencies@v2
-        # tests/cli-tests.R runs quality-gate.R functions, which call checkmate; launchR has no DESCRIPTION, so the
-        # package is listed here.
+        # tests/cli-tests.R runs quality-gate.R functions, which call checkmate, and `gate --help`, which also needs
+        # cli; launchR has no DESCRIPTION, so the packages are listed here.
         with:
-          packages: any::checkmate
+          packages: |
+            any::checkmate
+            any::cli
 
       - name: Compare the site and the command line
         run: node tests/compare-routes.mjs
