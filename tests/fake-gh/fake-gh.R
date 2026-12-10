@@ -117,10 +117,100 @@ if (args[1] == "api") {
     cat(as.integer(sub(".*/", "", endpoint)) + 1000L, "\n", sep = "")
     quit(status = 0L)
   }
-  name <- gsub("[^A-Za-z0-9]", "_", sub("^repos/[^/]+/[^/]+/?", "", endpoint))
+  method <- opt("-X")
+  if (!nzchar(method)) method <- "GET"
+  sub_path <- sub("^repos/[^/]+/[^/]+/?", "", endpoint)
+  sticky <- read_lines("sticky.txt")
+  is_private <- grepl(" PRIVATE ", paste(read_lines("repo.txt"), collapse = " "), fixed = TRUE)
+  if (method != "GET") {
+    input_file <- opt("--input")
+    if (is_private) {
+      if (grepl("^rulesets", sub_path)) fail("HTTP 403: Rulesets on private repositories require GitHub Pro.")
+      if (sub_path == "pages") fail("HTTP 404: Pages on private repositories is not supported on GitHub Free.")
+      if (sub_path == "private-vulnerability-reporting") fail("HTTP 422: Private vulnerability reporting is only available on public repositories.")
+      if (sub_path == "" && nzchar(input_file) && any(grepl("security_and_analysis", readLines(input_file, warn = FALSE), fixed = TRUE))) {
+        fail("HTTP 422: Secret scanning on private repositories requires GitHub Secret Protection.")
+      }
+    }
+    if (sub_path == "" && method == "PATCH") {
+      repo_file <- path("api", "repo.json")
+      tmp <- tempfile()
+      out <- system2("jq", c("-s", "--arg", "sticky", shQuote(paste(sticky, collapse = ",")),
+        shQuote('($sticky | split(",")) as $drop | (.[1] | with_entries(select(.key as $k | ($drop | index($k)) | not))) as $p | .[0] * $p'),
+        shQuote(repo_file), shQuote(input_file)), stdout = TRUE)
+      writeLines(out, tmp)
+      file.copy(tmp, repo_file, overwrite = TRUE)
+      unlink(tmp)
+      quit(status = 0L)
+    }
+    if (sub_path == "vulnerability-alerts" && method == "PUT") {
+      if (!sub_path %in% sticky) writeLines("{}", path("api", "vulnerability_alerts.json"))
+      quit(status = 0L)
+    }
+    if (sub_path == "automated-security-fixes" && method == "PUT") {
+      if (!sub_path %in% sticky) writeLines('{"enabled":true,"paused":false}', path("api", "automated_security_fixes.json"))
+      quit(status = 0L)
+    }
+    if (sub_path == "private-vulnerability-reporting" && method == "PUT") {
+      if (!sub_path %in% sticky) writeLines('{"enabled":true}', path("api", "private_vulnerability_reporting.json"))
+      quit(status = 0L)
+    }
+    if (sub_path == "immutable-releases" && method == "PUT") {
+      if (!sub_path %in% sticky) writeLines('{"enabled":true,"enforced_by_owner":false}', path("api", "immutable_releases.json"))
+      quit(status = 0L)
+    }
+    if (sub_path == "pages" && method %in% c("POST", "PUT")) {
+      pages_file <- path("api", "pages.json")
+      if (method == "POST" && file.exists(pages_file)) fail("HTTP 409: GitHub Pages site already exists.")
+      if (!sub_path %in% sticky) {
+        base_file <- if (file.exists(pages_file)) pages_file else {
+          f <- tempfile(); writeLines('{"html_url":"https://sample-org.github.io/samplepkg/"}', f); f
+        }
+        out <- system2("jq", c("-s", shQuote(".[0] * .[1]"), shQuote(base_file), shQuote(input_file)), stdout = TRUE)
+        writeLines(out, pages_file)
+      }
+      quit(status = 0L)
+    }
+    if (sub_path == "rulesets" && method == "POST") {
+      if (!"rulesets" %in% sticky) {
+        list_file <- path("api", "rulesets.json")
+        if (!file.exists(list_file)) writeLines("[]", list_file)
+        max_id <- system2("jq", c("-r", shQuote("[.[].id] | max // 0"), shQuote(list_file)), stdout = TRUE)
+        id <- as.character(as.integer(max_id[1]) + 1L)
+        detail_file <- path("api", sprintf("rulesets_%s.json", id))
+        detail <- system2("jq", c("--argjson", "id", id, shQuote(". + {id: $id}"), shQuote(input_file)), stdout = TRUE)
+        writeLines(detail, detail_file)
+        updated <- system2("jq", c("-s", "--argjson", "id", id,
+          shQuote('(.[0] | map(select(.id != $id))) + [{id: .[1].id, name: .[1].name, target: .[1].target, enforcement: .[1].enforcement}]'),
+          shQuote(list_file), shQuote(detail_file)), stdout = TRUE)
+        writeLines(updated, list_file)
+      }
+      quit(status = 0L)
+    }
+    fail(paste("fake gh doesn't know write:", method, endpoint))
+  }
+  if (grepl("^rulesets(\\?|$)", sub_path)) {
+    canned <- path("api", "rulesets.json")
+    if (!file.exists(canned)) fail(paste("HTTP 404: Not Found", endpoint))
+    expr <- opt("--jq")
+    if (grepl("includes_parents=false", sub_path, fixed = TRUE)) {
+      filtered <- system2("jq", c(shQuote('[.[] | select((.source_type // "Repository") == "Repository")]'), shQuote(canned)), stdout = TRUE)
+      tmp <- tempfile()
+      writeLines(filtered, tmp)
+      if (nzchar(expr)) jq(tmp, expr) else cat(filtered, sep = "\n")
+      unlink(tmp)
+    } else if (nzchar(expr)) {
+      jq(canned, expr)
+    } else {
+      cat(read_lines(canned), sep = "\n")
+    }
+    quit(status = 0L)
+  }
+  name <- gsub("[^A-Za-z0-9]", "_", sub_path)
   canned <- path("api", paste0(if (nzchar(name)) name else "repo", ".json"))
   if (!file.exists(canned)) fail(paste("HTTP 404: Not Found", endpoint))
-  jq(canned, opt("--jq"))
+  expr <- opt("--jq")
+  if (nzchar(expr)) jq(canned, expr) else cat(read_lines(canned), sep = "\n")
   quit(status = 0L)
 }
 fail(paste("fake gh doesn't know:", paste(args, collapse = " ")))

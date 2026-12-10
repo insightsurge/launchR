@@ -218,10 +218,11 @@ run_command <- function(args) {
     new = cmd_new(rest),
     gate = cmd_gate(rest),
     "github-setup" = cmd_github(rest),
+    "repo-settings" = cmd_repo_settings(rest),
     eject = cmd_eject(rest),
     {
       cat(
-        "Commands: new, gate, github-setup, eject. See the top of cli/launchr.R.",
+        "Commands: new, gate, github-setup, repo-settings, eject. See the top of cli/launchr.R.",
         "Run a command with --help for its options, e.g.: Rscript cli/launchr.R new --help",
         sep = "\n"
       )

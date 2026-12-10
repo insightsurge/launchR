@@ -149,7 +149,7 @@ source("https://raw.githubusercontent.com/insightsurge/launchR/vX.Y.Z/cli/github
 
 ## The command line
 
-Needs R 4.1 or newer and a clone of this repository; `gh` only for GitHub setup.
+Needs R 4.1 or newer and a clone of this repository; `gh` only for `github-setup` and `repo-settings`.
 
 ```bash
 Rscript cli/launchr.R new mypkg                       # asks its questions
@@ -158,6 +158,8 @@ Rscript cli/launchr.R gate full                       # run the quality gate in 
 Rscript cli/launchr.R github-setup --dry-run          # show the GitHub changes, change nothing
 Rscript cli/launchr.R github-setup --remove-other-labels  # also remove labels that aren't launchR's (not Dependabot's)
 Rscript cli/launchr.R github-setup --root 12          # reuse issue #12 as the root (--no-root skips it)
+Rscript cli/launchr.R repo-settings                   # show the repository settings (dry run; leaves an existing default-branch ruleset as is)
+Rscript cli/launchr.R repo-settings --yes             # apply the repository settings and read each back (never edits an existing ruleset)
 Rscript cli/launchr.R eject                           # copy launchR's checks into the current package
 Rscript cli/launchr.R new --help                      # options for a command (--help works on each one)
 ```
