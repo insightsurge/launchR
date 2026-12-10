@@ -39,17 +39,29 @@ if (args[1] == "label" && args[2] == "list") {
 }
 if (args[1] == "label" && args[2] == "create") {
   rows <- read_lines("labels.txt")
-  rows <- rows[!startsWith(rows, paste0(args[3], "|"))]
+  rows <- rows[tolower(sub("[|].*", "", rows)) != tolower(args[3])]
   writeLines(c(rows, paste(args[3], opt("--color"), opt("--description"), sep = "|")), path("labels.txt"))
   quit(status = 0L)
 }
 if (args[1] == "label" && args[2] == "delete") {
   rows <- read_lines("labels.txt")
-  writeLines(rows[!startsWith(rows, paste0(args[3], "|"))], path("labels.txt"))
+  writeLines(rows[tolower(sub("[|].*", "", rows)) != tolower(args[3])], path("labels.txt"))
   quit(status = 0L)
 }
 if (args[1] == "issue" && args[2] == "list") {
-  cat(read_lines("issues.txt"), sep = "\n")
+  rows <- read_lines("issues.txt")
+  if (grepl("launchr:root", opt("--jq"), fixed = TRUE)) {
+    rows <- vapply(rows, function(row) {
+      num <- sub("\\|.*", "", row)
+      rest <- sub("^[0-9]+\\|", "", row)
+      state <- sub("\\|.*", "", rest)
+      title <- sub("^[A-Z]+\\|", "", rest)
+      body_path <- path(sprintf("body-%s.md", num))
+      has_root <- file.exists(body_path) && any(grepl("<!-- launchr:root -->", readLines(body_path, warn = FALSE), fixed = TRUE))
+      sprintf("%s|%s|%s|%s", num, state, if (has_root) "true" else "false", title)
+    }, "", USE.NAMES = FALSE)
+  }
+  cat(rows, sep = "\n")
   quit(status = 0L)
 }
 if (args[1] == "issue" && args[2] == "view") {
@@ -62,10 +74,13 @@ if (args[1] == "issue" && args[2] == "create") {
     file.create(flag)
     fail("HTTP 403: You have exceeded a secondary rate limit.")
   }
-  # GitHub refuses an issue with a label the repository doesn't have.
-  label <- opt("--label")
-  if (nzchar(label) && !label %in% sub("[|].*", "", read_lines("labels.txt"))) {
-    fail(sprintf("could not add label: '%s' not found", label))
+  # GitHub refuses an issue with a label the repository doesn't have, matching case-insensitively.
+  label_at <- which(args == "--label")
+  labels <- if (length(label_at)) args[label_at + 1L] else character()
+  have_labels <- tolower(sub("[|].*", "", read_lines("labels.txt")))
+  missing <- labels[!tolower(labels) %in% have_labels]
+  if (length(missing) > 0) {
+    fail(sprintf("could not add label: '%s' not found", missing[1]))
   }
   rows <- read_lines("issues.txt")
   number <- length(rows) + 1L
