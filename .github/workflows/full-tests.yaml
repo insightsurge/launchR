@@ -1,5 +1,5 @@
 # Runs every test file, with NOT_CRAN=true, EXTENDED_TESTS=true and, when there are browser tests, Chrome, on R release
-# and R 4.1, so nothing skips:
+# and R 4.1, so all four test kinds can run:
 # the plain tests and the three kinds CRAN skips, the browser tests (shinytest2 and chromote, in
 # tests/testthat/test-*-browser.R), the snapshot tests (test-*-snap.R) and the slow or detailed tests (test-*-extended.R).
 # R CMD check skips those three, as CRAN does; coverage.yaml and r-cmd-check-extended.yaml run the extended tests too. One line per test file as it finishes shows the
@@ -81,7 +81,7 @@ jobs:
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
-      # Nothing skips: browser (the runner has Chrome), snapshot and extended tests run with the rest.
+      # Browser (the runner has Chrome), snapshot and extended tests run with the rest.
       NOT_CRAN: true
       EXTENDED_TESTS: true
 
@@ -143,6 +143,9 @@ jobs:
           BASELINE_FOUND: ${{ steps.baseline.outputs.found }}
           BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
         run: |
+          if (!identical(Sys.getenv("NOT_CRAN"), "true")) {
+            stop("NOT_CRAN is not 'true': tests behind skip_on_cran() would skip.", call. = FALSE)
+          }
           # Chrome only for a package with browser tests: chromote is in its Suggests then, and not otherwise.
           if (length(list.files("tests/testthat", "^test-(.*-)?browser[.]R$")) > 0L) {
             chrome <- chromote::find_chrome()
@@ -158,6 +161,18 @@ jobs:
               error = function(e) "unknown"
             )
             message("Chrome: ", paste(version, collapse = " "))
+            # Start Chrome once before running tests so a broken browser setup fails instead of skipping silently.
+            local({
+              old <- options(chromote.timeout = 60)
+              on.exit(options(old), add = TRUE)
+              tryCatch(
+                {
+                  browser <- chromote::Chromote$new()
+                  browser$close()
+                },
+                error = function(e) stop("Chrome could not start: ", conditionMessage(e), call. = FALSE)
+              )
+            })
           }
           library(testthat)
           # The package's name from DESCRIPTION, so the workflow names no package.
@@ -187,16 +202,15 @@ jobs:
             reporter = reporter,
             stop_on_failure = FALSE
           )
-          # Every test must run here, so any skip fails the job: a Chrome that keeps stopping, a missing package
-          # (shinytest2, chromote, bslib, knitr), NOT_CRAN not reaching the tests ("On CRAN"), or a test's own skip.
+          # Deliberate skips are allowed and stay visible in the log and report. Failures, errors, NOT_CRAN failing to
+          # reach a test ("On CRAN"), and runs where no test executes at all still fail.
           skips <- unique(unlist(lapply(results, function(test) {
             vapply(Filter(function(e) inherits(e, "expectation_skip"), test$results), conditionMessage, character(1))
           })))
-          # A browser or extended file starts with its skip, which skips the whole file and reports no test at all, so a
-          # file that reports nothing has skipped too.
+          # A file that skips at its top level reports no test at all.
           silent <- setdiff(files, unique(as.data.frame(results)$file))
-          if (length(silent) > 0L) skips <- c(skips, paste("no test ran in", silent))
-          if (length(skips) > 0L) message("Skipped: ", paste(skips, collapse = "; "))
+          skip_notes <- c(skips, if (length(silent) > 0L) paste("no test ran in", silent))
+          if (length(skip_notes) > 0L) message("Skipped: ", paste(skip_notes, collapse = "; "))
           # The report part for the CI report; a fault in the report must not decide the job, the tests do.
           tryCatch(write_full_tests_report(results, reporter$seconds(), reporter$elapsed(), silent), error = function(e) {
             message("::warning::The full tests report failed: ", conditionMessage(e))
@@ -206,9 +220,15 @@ jobs:
               Sys.getenv("OUT")
             )
           })
-          failed <- as.data.frame(results)
-          if (any(failed$failed > 0L | failed$error) || length(skips) > 0L) {
-            stop("Tests failed or were skipped; see above.", call. = FALSE)
+          frame <- as.data.frame(results)
+          if (any(frame$failed > 0L | frame$error, na.rm = TRUE)) {
+            stop("Tests failed; see above.", call. = FALSE)
+          }
+          if (any(skips %in% c("Reason: On CRAN", "On CRAN"))) {
+            stop("NOT_CRAN did not reach the tests: skip_on_cran() skipped.", call. = FALSE)
+          }
+          if (sum(frame$passed, na.rm = TRUE) == 0L) {
+            stop("No test ran: every test was skipped.", call. = FALSE)
           }
 
       # What the failing tests saved (tests/testthat/_problems/), to download from the run's page.

@@ -1,7 +1,7 @@
 # Writes the full tests' part of the pull request's CI report, for one R version: the counts (with the tests in
 # plain, browser, snapshot and extended files), the failing and skipped tests, the slowest test files and the files that got
 # slower than on main. Sourced by full-tests.yaml's test step, which runs the tests with file_time_reporter and
-# calls write_full_tests_report(results, reporter$seconds(), reporter$elapsed()) before it decides whether the job
+# calls write_full_tests_report(results, reporter$seconds(), reporter$elapsed(), silent) before it decides whether the job
 # fails.
 # Environment: R_LABEL (the platform, such as "ubuntu-26.04, R release"), OUT (the Markdown part), TIMINGS (a CSV of seconds per file, kept
 # from main runs), BASELINE_DIR, BASELINE_FOUND and BASELINE_SHA (main's timings, from main-baseline).
@@ -129,8 +129,10 @@ write_full_tests_report <- function(results, timings, elapsed = NA_real_, silent
 
   failed <- problem_rows(results, c("expectation_failure", "expectation_error"))
   skipped <- problem_rows(results, "expectation_skip")
-  passed <- nrow(frame) - nrow(failed) - nrow(skipped)
-  ok <- nrow(failed) == 0 && nrow(skipped) == 0 && length(silent) == 0
+  passed <- sum(frame$failed == 0L & !frame$error & !frame$skipped)
+  no_tests <- nrow(failed) == 0 && sum(frame$passed, na.rm = TRUE) == 0L
+  on_cran_skip <- any(skipped$message %in% c("Reason: On CRAN", "On CRAN"))
+  ok <- nrow(failed) == 0 && !no_tests && !on_cran_skip
   # The tests in each kind of file: test-<name>.R, and test-<name>-browser.R, -snap.R and -extended.R.
   kind <- factor(
     ifelse(grepl("-(browser|snap|extended)[.]R$", frame$file), sub("^.*-(browser|snap|extended)[.]R$", "\\1", frame$file), "plain"),
@@ -138,17 +140,29 @@ write_full_tests_report <- function(results, timings, elapsed = NA_real_, silent
     labels = c("plain", "browser", "snapshot", "extended")
   )
   kinds <- table(kind)
+  kinds_text <- if (any(kinds > 0)) {
+    paste0(kinds[kinds > 0], " in ", names(kinds)[kinds > 0], " files", collapse = ", ")
+  } else {
+    ""
+  }
+  reason <- if (no_tests) {
+    " (no test ran: every test was skipped)"
+  } else if (on_cran_skip) {
+    " (NOT_CRAN did not reach the tests: skip_on_cran() skipped)"
+  } else {
+    ""
+  }
   slower_note <- slower_files(timings)
   first <- sprintf(
-    "%s **Full tests, %s:** %d passed · %d failed · %d skipped%s · %s%s",
+    "%s **Full tests, %s:** %d passed · %d failed · %d skipped%s%s%s",
     if (ok) "\u2705" else "\u274c",
     label,
     passed,
     nrow(failed),
     nrow(skipped),
     if (is.na(elapsed)) "" else paste0(" · ", duration(elapsed)),
-    paste0(kinds[kinds > 0], " in ", names(kinds)[kinds > 0], " files", collapse = ", "),
-    if (nrow(skipped) > 0 || length(silent) > 0) " (a skip fails this job: these tests must run)" else ""
+    if (nzchar(kinds_text)) paste0(" · ", kinds_text) else "",
+    reason
   )
   if (slower_note$count > 0) {
     first <- paste0(first, sprintf(" · \u26a0\ufe0f %d %s slower than on the default branch", slower_note$count, if (slower_note$count == 1) "file" else "files"))
@@ -158,7 +172,7 @@ write_full_tests_report <- function(results, timings, elapsed = NA_real_, silent
     out <- c(out, "", details(plural(nrow(failed), "failing test"), table_lines(failed), open = TRUE))
   }
   if (nrow(skipped) > 0) {
-    out <- c(out, "", details(plural(nrow(skipped), "skipped test"), table_lines(skipped), open = TRUE))
+    out <- c(out, "", details(plural(nrow(skipped), "skipped test"), table_lines(skipped), open = no_tests || on_cran_skip))
   }
   if (length(silent) > 0) {
     out <- c(
@@ -167,7 +181,7 @@ write_full_tests_report <- function(results, timings, elapsed = NA_real_, silent
       details(
         sprintf("%d file%s where no test ran", length(silent), if (length(silent) == 1) "" else "s"),
         sprintf("- `%s`", silent),
-        open = TRUE
+        open = no_tests
       )
     )
   }

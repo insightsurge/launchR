@@ -18,7 +18,7 @@ they go in a file whose name ends in a kind. The examples next to each are in `t
 | `-extended.R` | Slow or detailed tests | `test-say_hello-extended.R` | {{runs_extended}} |
 
 {{#has_full_tests}}
-`full-tests` runs every kind and fails if any test skips there. CRAN skips every kind but the plain one. Snapshot tests
+`full-tests` runs every kind, with Chrome for browser tests (deliberate skips are allowed, though it fails if no test runs at all). CRAN skips every kind but the plain one. Snapshot tests
 {{/has_full_tests}}
 {{^has_full_tests}}
 CRAN skips every kind but the plain one. Snapshot tests

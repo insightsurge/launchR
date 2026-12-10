@@ -19,7 +19,7 @@ All start with `on: workflow_call`, and need no secret beyond the caller's token
 | --- | --- | --- |
 | `r-cmd-check.yaml` | R CMD check as CRAN runs it: any error, warning or note fails | Yes |
 | `r-cmd-check-extended.yaml` | R CMD check with the extended tests on macOS and Windows; weekly and by hand | No |
-| `full-tests.yaml` | Every test file, nothing skipped: browser, snapshot and extended tests | Yes |
+| `full-tests.yaml` | Every test file: browser, snapshot and extended tests (skips allowed; fails if no test runs) | Yes |
 | `coverage.yaml` | Test coverage against the limit in `DESCRIPTION`; sends the figure to Codecov when the package has `CODECOV_TOKEN` | Yes |
 | `no-suggests.yaml` | R CMD check without the Suggests packages (the gate's `nosuggests` mode) | Yes |
 | `lint.yaml` | The gate's lint mode: Air, Biome, lintr, docs in sync, `\value`, spelling | Yes |
@@ -30,6 +30,13 @@ All start with `on: workflow_call`, and need no secret beyond the caller's token
 The pull request report is one comment that each check adds its part to (`.github/pr-report.json` lists the parts). It
 covers only the checks a package has caller files for. Each check that reports takes a `ci-report` input (default
 `true`); a package that leaves the comment out passes `false` from every caller file.
+
+- **Required checks in a branch ruleset:** require the stable summary check names (`check / R-CMD-check`,
+  `check / full-tests`, `check / lint`, `check / coverage`, `check / no-suggests`, `check / secret-scan`), not the
+  per-platform matrix names (`check / <os> (<r>)`). `check / R-CMD-check` includes every platform in `r-cmd-check.yaml`'s
+  `platforms`, including `R-devel` when configured.
+- **`pkgdown.yaml` first deploy:** if the first deploy after switching GitHub Pages on fails with a `github-pages`
+  artifact error, start a fresh run rather than re-running the failed job.
 
 ## launchR's own workflows
 
