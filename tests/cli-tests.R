@@ -672,6 +672,198 @@ expect(no_gh$value == 0L && any(grepl("gh isn't installed", no_gh$out)), "withou
 expect(no_gh_yes$value == 1L, "without gh, --yes fails with an exit code")
 expect(quiet(cmd_github(character()))$value == 1L, "github outside a package folder fails")
 
+section("launchr.R repo-settings")
+fake_repo_settings <- function(visibility = "PUBLIC", with_pages = FALSE, repo = "sample-org/samplepkg") {
+  dir <- tempfile("fake-repo-settings", work)
+  dir.create(file.path(dir, "api"), recursive = TRUE)
+  writeLines(paste(repo, visibility, "main"), file.path(dir, "repo.txt"))
+  sec <- if (visibility == "PUBLIC") {
+    ',"security_and_analysis":{"secret_scanning":{"status":"disabled"},"secret_scanning_push_protection":{"status":"disabled"}}'
+  } else {
+    ""
+  }
+  writeLines(sprintf(
+    '{"name":"samplepkg","private":%s,"allow_squash_merge":true,"allow_merge_commit":true,"allow_rebase_merge":true,"delete_branch_on_merge":false,"squash_merge_commit_title":"COMMIT_OR_PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES","has_discussions":false,"has_projects":true%s}',
+    if (visibility == "PUBLIC") "false" else "true", sec), file.path(dir, "api", "repo.json"))
+  writeLines('{"enabled":false,"paused":false}', file.path(dir, "api", "automated_security_fixes.json"))
+  writeLines('{"enabled":false}', file.path(dir, "api", "private_vulnerability_reporting.json"))
+  writeLines('{"enabled":false,"enforced_by_owner":false}', file.path(dir, "api", "immutable_releases.json"))
+  writeLines("[]", file.path(dir, "api", "rulesets.json"))
+  if (with_pages) {
+    writeLines('{"html_url":"https://sample-org.github.io/samplepkg/","build_type":"legacy"}', file.path(dir, "api", "pages.json"))
+  }
+  dir
+}
+run_repo_settings <- function(package, dir, ...) {
+  use_fake(dir)
+  old <- setwd(package)
+  on.exit(setwd(old), add = TRUE)
+  quiet(cmd_repo_settings(c(...)))
+}
+rs_writes <- function(lines) lines[grepl("^api -X (PATCH|POST|PUT) ", lines)]
+
+rs_pkg <- new_package("rspkg", "--plan", "a", "--preset", "everything")
+fake_rs_dry <- fake_repo_settings("PUBLIC")
+rs_dry <- run_repo_settings(rs_pkg, fake_rs_dry)
+expect(rs_dry$value == 0L && length(rs_writes(log_lines(fake_rs_dry))) == 0L, "repo-settings dry run by default exits 0 and writes nothing")
+expect(any(grepl('Ruleset "Default branch": current: absent; wanted:', rs_dry$out, fixed = TRUE)) &&
+  any(grepl("Squash merge commit format: current: COMMIT_OR_PR_TITLE / COMMIT_MESSAGES; wanted: PR_TITLE / PR_BODY", rs_dry$out, fixed = TRUE)) &&
+  any(grepl("Pages build type: current: disabled; wanted: workflow", rs_dry$out, fixed = TRUE)),
+  "repo-settings dry run prints current and wanted values")
+
+# Package with a subset of caller files and no pkgdown.yaml
+rs_sub_pkg <- new_package("rssubpkg", "--plan", "b", "--preset", "everything")
+unlink(file.path(rs_sub_pkg, ".github", "workflows", c("coverage.yaml", "no-suggests.yaml", "full-tests.yaml", "secret-scan.yaml", "pkgdown.yaml")))
+fake_rs_sub <- fake_repo_settings("PUBLIC")
+rs_sub_apply <- run_repo_settings(rs_sub_pkg, fake_rs_sub, "--yes")
+rs_sub_log <- log_lines(fake_rs_sub)
+rs_sub_ruleset <- paste(readLines(file.path(fake_rs_sub, "api", "rulesets_1.json")), collapse = "\n")
+expect(rs_sub_apply$value == 0L && any(grepl("All applied settings took", rs_sub_apply$out, fixed = TRUE)), "repo-settings --yes succeeds and confirms read-back")
+expect(any(grepl("api -X PUT repos/sample-org/samplepkg/vulnerability-alerts", rs_sub_log, fixed = TRUE)) &&
+  any(grepl("api -X PUT repos/sample-org/samplepkg/automated-security-fixes", rs_sub_log, fixed = TRUE)),
+  "Dependabot alerts and Dependabot security updates use separate PUT calls")
+expect(!any(grepl("repos/sample-org/samplepkg/pages", rs_writes(rs_sub_log), fixed = TRUE)) &&
+  any(grepl("Pages build type: skipped (no .github/workflows/pkgdown.yaml)", rs_sub_apply$out, fixed = TRUE)),
+  "Pages is not touched when pkgdown.yaml is absent")
+expect(grepl('"check / R-CMD-check"', rs_sub_ruleset, fixed = TRUE) &&
+  grepl('"check / lint"', rs_sub_ruleset, fixed = TRUE) &&
+  !grepl('"check / coverage"', rs_sub_ruleset, fixed = TRUE) &&
+  !grepl("r-cmd-check-extended", rs_sub_ruleset, fixed = TRUE) &&
+  grepl('"actor_type":\\s*"RepositoryRole"', rs_sub_ruleset) &&
+  grepl('"bypass_mode":\\s*"pull_request"', rs_sub_ruleset) &&
+  grepl('"required_approving_review_count":\\s*0', rs_sub_ruleset) &&
+  grepl('"allowed_merge_methods":\\s*\\[\\s*"squash"\\s*\\]', rs_sub_ruleset),
+  "ruleset includes only the package's PR caller summary checks, 0 approvals, squash only, and admin pull_request bypass")
+repo_after <- paste(readLines(file.path(fake_rs_sub, "api", "repo.json")), collapse = "\n")
+expect(grepl('"squash_merge_commit_title":\\s*"PR_TITLE"', repo_after) &&
+  grepl('"squash_merge_commit_message":\\s*"PR_BODY"', repo_after) &&
+  grepl('"allow_merge_commit":\\s*false', repo_after) &&
+  grepl('"allow_rebase_merge":\\s*false', repo_after) &&
+  grepl('"delete_branch_on_merge":\\s*true', repo_after) &&
+  grepl('"has_discussions":\\s*true', repo_after) &&
+  grepl('"has_projects":\\s*false', repo_after) &&
+  grepl('"status":\\s*"enabled"', repo_after),
+  "repo.json has squash format, merge methods, delete branch, discussions, projects and secret scanning updated")
+before_second <- length(log_lines(fake_rs_sub))
+rs_second <- run_repo_settings(rs_sub_pkg, fake_rs_sub, "--yes")
+expect(rs_second$value == 0L && length(rs_writes(log_lines(fake_rs_sub)[-seq_len(before_second)])) == 0L,
+  "a second repo-settings --yes run writes nothing when all settings match")
+
+# Pages create (POST) and update (PUT) when pkgdown.yaml exists
+fake_rs_pages_new <- fake_repo_settings("PUBLIC", with_pages = FALSE)
+rs_pages_new <- run_repo_settings(rs_pkg, fake_rs_pages_new, "--yes")
+expect(rs_pages_new$value == 0L && any(grepl("api -X POST repos/sample-org/samplepkg/pages", log_lines(fake_rs_pages_new), fixed = TRUE)) &&
+  any(grepl('"build_type":\\s*"workflow"', readLines(file.path(fake_rs_pages_new, "api", "pages.json")))),
+  "Pages is created with POST build_type=workflow when absent and pkgdown.yaml exists")
+fake_rs_pages_upd <- fake_repo_settings("PUBLIC", with_pages = TRUE)
+rs_pages_upd <- run_repo_settings(rs_pkg, fake_rs_pages_upd, "--yes")
+expect(rs_pages_upd$value == 0L && any(grepl("api -X PUT repos/sample-org/samplepkg/pages", log_lines(fake_rs_pages_upd), fixed = TRUE)) &&
+  any(grepl('"build_type":\\s*"workflow"', readLines(file.path(fake_rs_pages_upd, "api", "pages.json")))),
+  "Pages is updated with PUT build_type=workflow when already enabled")
+
+# An existing default-branch ruleset (even with another name, disabled/evaluate, or ~ALL) is left untouched
+fake_rs_existing <- fake_repo_settings("PUBLIC")
+writeLines('[{"id":7,"name":"Branch guard","target":"branch","enforcement":"evaluate"}]', file.path(fake_rs_existing, "api", "rulesets.json"))
+writeLines('{"id":7,"name":"Branch guard","target":"branch","enforcement":"evaluate","conditions":{"ref_name":{"include":["refs/heads/main"],"exclude":[]}},"rules":[{"type":"deletion"}]}',
+  file.path(fake_rs_existing, "api", "rulesets_7.json"))
+rs_existing_dry <- run_repo_settings(rs_pkg, fake_rs_existing)
+rs_existing <- run_repo_settings(rs_pkg, fake_rs_existing, "--yes")
+rs_existing_log <- log_lines(fake_rs_existing)
+expect(rs_existing_dry$value == 0L && rs_existing$value == 0L &&
+  !any(grepl("api -X (POST|PUT) repos/sample-org/samplepkg/rulesets", rs_existing_log)) &&
+  any(grepl('existing "Branch guard" (enforcement=evaluate, lacks non_fast_forward, pull_request, required_status_checks); left as is, change on GitHub under Settings, Rules', rs_existing_dry$out, fixed = TRUE)) &&
+  any(grepl('existing "Branch guard" (enforcement=evaluate, lacks non_fast_forward, pull_request, required_status_checks); left as is, change on GitHub under Settings, Rules', rs_existing$out, fixed = TRUE)),
+  "an existing differently named default-branch ruleset is left untouched and reports name, enforcement, lacked rules and Settings, Rules")
+
+# ~ALL and disabled enforcement also count as an existing default-branch ruleset; inherited organisation rulesets do not
+fake_rs_all <- fake_repo_settings("PUBLIC")
+writeLines('[{"id":1,"name":"Org rule","target":"branch","enforcement":"active","source_type":"Organization"},{"id":9,"name":"Org disabled","target":"branch","enforcement":"disabled"}]',
+  file.path(fake_rs_all, "api", "rulesets.json"))
+writeLines('{"id":9,"name":"Org disabled","target":"branch","enforcement":"disabled","conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[]}',
+  file.path(fake_rs_all, "api", "rulesets_9.json"))
+rs_all <- run_repo_settings(rs_pkg, fake_rs_all, "--yes")
+expect(rs_all$value == 0L &&
+  !any(grepl("api -X (POST|PUT) repos/sample-org/samplepkg/rulesets", log_lines(fake_rs_all))) &&
+  any(grepl('existing "Org disabled" (enforcement=disabled, lacks deletion, non_fast_forward, pull_request, required_status_checks)', rs_all$out, fixed = TRUE)),
+  "disabled ruleset targeting ~ALL is left untouched")
+
+fake_rs_org <- fake_repo_settings("PUBLIC")
+writeLines('[{"id":1,"name":"Org rule","target":"branch","enforcement":"active","source_type":"Organization"}]', file.path(fake_rs_org, "api", "rulesets.json"))
+rs_org <- run_repo_settings(rs_pkg, fake_rs_org, "--yes")
+expect(rs_org$value == 0L &&
+  any(grepl("api -X POST repos/sample-org/samplepkg/rulesets", log_lines(fake_rs_org), fixed = TRUE)) &&
+  any(grepl('Ruleset "Default branch": ok', rs_org$out, fixed = TRUE)),
+  "inherited organisation rulesets are ignored via includes_parents=false so the repo gets its own ruleset")
+
+# Failed ruleset list or read reports the error, creates nothing, and exits non-zero with --yes
+fake_rs_fail_list <- fake_repo_settings("PUBLIC")
+unlink(file.path(fake_rs_fail_list, "api", "rulesets.json"))
+rs_fail_list <- run_repo_settings(rs_pkg, fake_rs_fail_list, "--yes")
+expect(rs_fail_list$value == 1L &&
+  !any(grepl("api -X (POST|PUT) repos/sample-org/samplepkg/rulesets", log_lines(fake_rs_fail_list))) &&
+  any(grepl('Ruleset "Default branch": failed', rs_fail_list$out, fixed = TRUE)),
+  "failed ruleset listing creates nothing and exits non-zero with --yes")
+
+fake_rs_fail_read <- fake_repo_settings("PUBLIC")
+writeLines('[{"id":7,"name":"Unreadable","target":"branch","enforcement":"active"}]', file.path(fake_rs_fail_read, "api", "rulesets.json"))
+rs_fail_read <- run_repo_settings(rs_pkg, fake_rs_fail_read, "--yes")
+expect(rs_fail_read$value == 1L &&
+  !any(grepl("api -X (POST|PUT) repos/sample-org/samplepkg/rulesets", log_lines(fake_rs_fail_read))) &&
+  any(grepl('Ruleset "Default branch": failed', rs_fail_read$out, fixed = TRUE)),
+  "failed ruleset read creates nothing and exits non-zero with --yes")
+
+# --repo owner/name overrides the remote
+fake_rs_repo <- fake_repo_settings("PUBLIC", repo = "other-org/otherpkg")
+rs_repo_run <- run_repo_settings(rs_pkg, fake_rs_repo, "--repo", "other-org/otherpkg", "--yes")
+expect(rs_repo_run$value == 0L &&
+  any(grepl("repo view other-org/otherpkg ", log_lines(fake_rs_repo), fixed = TRUE)) &&
+  any(grepl("repos/other-org/otherpkg", log_lines(fake_rs_repo), fixed = TRUE)),
+  "--repo targets the named repository")
+
+# Private repository leaves out what GitHub Free refuses and explains why
+rs_priv_pkg <- new_package("rsprivpkg", "--plan", "c", "--preset", "everything")
+fake_rs_priv <- fake_repo_settings("PRIVATE")
+rs_priv_dry <- run_repo_settings(rs_priv_pkg, fake_rs_priv)
+rs_priv_dry_writes <- rs_writes(log_lines(fake_rs_priv))
+rs_priv_apply <- run_repo_settings(rs_priv_pkg, fake_rs_priv, "--yes")
+expect(rs_priv_dry$value == 0L && length(rs_priv_dry_writes) == 0L &&
+  any(grepl("Left out for a private repository", rs_priv_dry$out, fixed = TRUE)) &&
+  any(grepl("Ruleset", rs_priv_dry$out, fixed = TRUE)) &&
+  any(grepl("Secret scanning", rs_priv_dry$out, fixed = TRUE)) &&
+  any(grepl("Private vulnerability reporting", rs_priv_dry$out, fixed = TRUE)) &&
+  any(grepl("Pages build type", rs_priv_dry$out, fixed = TRUE)),
+  "private repository dry run lists the free-plan exclusions and why")
+expect(rs_priv_apply$value == 0L &&
+  any(grepl("All applied settings took", rs_priv_apply$out, fixed = TRUE)) &&
+  any(grepl("Immutable releases: ok", rs_priv_apply$out, fixed = TRUE)) &&
+  any(grepl("Dependabot alerts: ok", rs_priv_apply$out, fixed = TRUE)) &&
+  any(grepl("Dependabot security updates: ok", rs_priv_apply$out, fixed = TRUE)),
+  "private repository --yes applies the supported settings without calling private-refused endpoints")
+
+# Read-back detects settings that did not take
+fake_rs_sticky <- fake_repo_settings("PUBLIC")
+writeLines(c("delete_branch_on_merge", "immutable-releases"), file.path(fake_rs_sticky, "sticky.txt"))
+rs_sticky <- run_repo_settings(rs_pkg, fake_rs_sticky, "--yes")
+expect(rs_sticky$value == 1L &&
+  any(grepl("Delete branch on merge: did not take", rs_sticky$out, fixed = TRUE)) &&
+  any(grepl("Immutable releases: did not take", rs_sticky$out, fixed = TRUE)) &&
+  any(grepl("Some settings did not take: Delete branch on merge, Immutable releases", rs_sticky$out, fixed = TRUE)) &&
+  any(grepl("Discussions: ok", rs_sticky$out, fixed = TRUE)),
+  "read-back detects and reports settings that did not take with exit code 1")
+
+# Signed out / outside package folder
+use_fake(fake_rs_dry)
+Sys.setenv(FAKE_GH_SIGNED_OUT = "1")
+old <- setwd(rs_pkg)
+rs_out_dry <- quiet(cmd_repo_settings(character()))
+rs_out_yes <- quiet(cmd_repo_settings("--yes"))
+setwd(old)
+Sys.unsetenv("FAKE_GH_SIGNED_OUT")
+expect(rs_out_dry$value == 0L && any(grepl("isn't signed in", rs_out_dry$out)) &&
+  rs_out_yes$value == 1L && any(grepl("Nothing was changed", rs_out_yes$out)),
+  "repo-settings handles signed-out state for dry run and --yes")
+expect(quiet(cmd_repo_settings(character()))$value == 1L, "repo-settings outside a package folder fails")
+
 section("launchr.R eject")
 eject_pkg <- new_package("ejectpkg")
 old <- setwd(eject_pkg)
@@ -804,12 +996,13 @@ if (requireNamespace("covr", quietly = TRUE) && requireNamespace("checkmate", qu
   expect(!isTRUE(single_run_in(layout_of(dirs = "snapshots"))), "single run: single_run_ok() is FALSE with a stray folder")
 }
 help_out <- system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R"))), stdout = TRUE)
-expect(any(grepl("Commands: new, gate, github-setup, eject", help_out)), "launchr.R with no command prints the commands")
+expect(any(grepl("Commands: new, gate, github-setup, repo-settings, eject", help_out)), "launchr.R with no command prints the commands")
 old_dir <- setwd(no_package)
 new_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "new", "--help"), stdout = TRUE, stderr = TRUE))
 new_h <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "new", "-h"), stdout = TRUE, stderr = TRUE))
 new_pkg_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "new", "ghostpkg", "--help"), stdout = TRUE, stderr = TRUE))
 gh_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "github-setup", "--help"), stdout = TRUE, stderr = TRUE))
+rs_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "repo-settings", "--help"), stdout = TRUE, stderr = TRUE))
 eject_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "eject", "--help"), stdout = TRUE, stderr = TRUE))
 gate_help <- suppressWarnings(system2(rscript, c(quote_arg(file.path(kit_root, "cli", "launchr.R")), "gate", "--help"), stdout = TRUE, stderr = TRUE))
 setwd(old_dir)
@@ -818,6 +1011,8 @@ expect(is.null(attr(new_help, "status")) && any(grepl("Usage: Rscript cli/launch
   "launchr.R new --help / -h prints help and does not treat --help as a package name")
 expect(is.null(attr(gh_help, "status")) && any(grepl("--root ISSUE", gh_help, fixed = TRUE)),
   "launchr.R github-setup --help prints help even outside a package folder")
+expect(is.null(attr(rs_help, "status")) && any(grepl("Usage: Rscript cli/launchr.R repo-settings", rs_help, fixed = TRUE)),
+  "launchr.R repo-settings --help prints help even outside a package folder")
 expect(is.null(attr(eject_help, "status")) && any(grepl("Usage: Rscript cli/launchr.R eject", eject_help, fixed = TRUE)),
   "launchr.R eject --help prints help even outside a package folder")
 expect(is.null(attr(gate_help, "status")) && any(grepl("--help", gate_help, fixed = TRUE)),

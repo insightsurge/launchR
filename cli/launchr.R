@@ -5,6 +5,7 @@
 #   Rscript cli/launchr.R gate [mode]     run the quality gate in the current package
 #   Rscript cli/launchr.R github-setup    show, then make, the GitHub changes (--dry-run, --yes, --repo owner/name,
 #                                         --remove-other-labels, --root ISSUE, --no-root)
+#   Rscript cli/launchr.R repo-settings   show, then apply, repository settings; leaves an existing ruleset as is (--yes, --repo owner/name)
 #   Rscript cli/launchr.R eject           copy launchR's CI into the current package
 #   Add --help to any command for its options.
 
