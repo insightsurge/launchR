@@ -107,9 +107,11 @@ not going to CRAN adds one line to DESCRIPTION by hand.
 
 With the GitHub setup part, your repository gets a **Set up this repository** workflow. Its first run, from your first
 push, only lists what it would make, in the run summary and the job log. Run it from the Actions tab to create the
-labels, a root issue and the stage checklists you chose (`lists/stages.tsv`; DESCRIPTION's `Config/launchR/checklists`
-lists them, and a plan starts with its own). It ticks the boxes it can check, such as "CI is green on the default
-branch", and links each repository setting it can't change. Each run ends with a report of what changed, or what a
+labels, a root issue (`epic`, if chosen) and the stage checklists you chose (`chore`, when in the package's labels;
+`lists/stages.tsv`; DESCRIPTION's `Config/launchR/checklists` lists them, and a plan starts with its own). It ticks the
+boxes it can check, such as "CI is green on the default branch", and links each repository setting it can't change. If an
+existing repository already has its own root issue or needs none, pass `--root ISSUE` (number or exact title) or
+`--no-root`, or set `Config/launchR/root` in DESCRIPTION to the issue number, title or `none`. Each run ends with a report of what changed, or what a
 dry run would change: the labels made or removed, the root issue and each checklist with its link, the boxes ticked
 and unticked, and what is still to do. On GitHub it is the run's summary page; in R and the command line it is printed
 with full addresses. The first real run also says why to keep the workflow: later runs tick boxes and open the
@@ -155,7 +157,9 @@ Rscript cli/launchr.R new mypkg --yes --owner my-org  # takes the defaults
 Rscript cli/launchr.R gate full                       # run the quality gate in the current package
 Rscript cli/launchr.R github-setup --dry-run          # show the GitHub changes, change nothing
 Rscript cli/launchr.R github-setup --remove-other-labels  # also remove labels that aren't launchR's (not Dependabot's)
+Rscript cli/launchr.R github-setup --root 12          # reuse issue #12 as the root (--no-root skips it)
 Rscript cli/launchr.R eject                           # copy launchR's checks into the current package
+Rscript cli/launchr.R new --help                      # options for a command (--help works on each one)
 ```
 
 | `new` flag | Meaning |
@@ -190,11 +194,15 @@ When it has written the package, `new` prints a few next steps: open the folder,
 | `tests` | The tests once under covr, coverage, and a check that the lines the branch adds in `R/` are tested (JS and CSS lines are not counted) |
 | `full` | Everything above, plus R CMD check with tests, the built tarball, and the no-Suggests check |
 | `lint` | The quick static steps only |
-| `nosuggests` | R CMD check with only the hard dependencies installed |
+| `nosuggests` | R CMD check with only the hard dependencies available, as in CI |
 
 It prints one PASS, FAIL or SKIP line per step and exits 0 (all passed), 1 (a step failed), 2 (it could not judge the
 package) or 3 (only flaky tests failed). `Rscript quality-gate/quality-gate.R --help` lists the options. A generated
 package's `.github/workflows/README.md` shows how to run it without cloning launchR.
+
+A package with no website (a private one, say) can add `Config/quality-gate/website: none` to its `DESCRIPTION`: the
+pkgdown step then leaves out its URL check. On macOS and Linux, each run first clears what killed R sessions left in
+the system temp folder (old temporary folders, orphaned headless Chrome) and says what it removed.
 
 ## How your checks reach launchR
 

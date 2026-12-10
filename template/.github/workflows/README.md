@@ -62,6 +62,9 @@ The coverage check decides on its own. To also show coverage on Codecov:
 - **The CI report comment:** each check that reports has `ci-report: true` under `with:`. Set it to `false` in every
   one of those files to leave the comment out; each run still shows its results on its own page under Actions.
 - **Keep the `permissions:` block as it is:** a check that reports on pull requests needs what it lists, or it stops before it starts.
+- **First GitHub Pages deploy:** if the first `pkgdown` run after switching Pages on fails at the deploy step with a
+  `github-pages` artifact error, start a fresh run (push a commit or click Run workflow) rather than re-running the
+  failed job.
 
 Scheduled runs use the default branch only, and GitHub pauses them on public repositories after 60 days with no activity.
 {{#has_time_limit}}
@@ -72,6 +75,15 @@ Scheduled runs use the default branch only, and GitHub pauses them on public rep
 0 turns it off). CRAN asks for quick checks. Move slow tests to a `-extended.R` file, or make them faster.
 {{/has_time_limit}}
 {{#has_checks}}
+
+## Requiring checks in a branch ruleset
+
+When a branch ruleset requires status checks before merging, add the stable summary check names (`check / R-CMD-check`,
+`check / full-tests`, `check / lint`, `check / coverage`, `check / no-suggests`, `check / secret-scan`, whichever
+files this package has), not the per-platform names such as `check / ubuntu-26.04 (release)`. `check / R-CMD-check`
+covers every platform in `r-cmd-check.yaml`'s `platforms`, including `R-devel` when configured, and
+`check / full-tests` covers every platform in `full-tests.yaml`; both keep the same check name when you change
+`platforms`.
 
 ## Run the checks on your computer
 
@@ -91,7 +103,8 @@ has JS or CSS. A missing one is named in the first FAIL line; without pkgdown, t
 The new-lines check counts the lines a branch adds in `R/` only, not JS or CSS. The default `fast` mode does not run the
 no-Suggests check, so an example that uses a Suggests package without guarding it passes there and fails in CI: when a
 mode leaves it out, the run ends with a note saying so. When the spelling step fails, it prints the command that adds
-the unknown words.
+the unknown words to `inst/WORDLIST` (it removes none). A package with no website adds
+`Config/quality-gate/website: none` to `DESCRIPTION`, and the website step leaves out its URL check.
 {{#is_private}}
 
 The snippet below downloads a script from the internet and runs it: check your organisation's policy first. It is the

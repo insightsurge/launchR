@@ -23,11 +23,15 @@ report_data <- function(ctx, plan, created = NULL, dry_run = FALSE) {
   )
   labels <- Filter(function(x) length(x$names) > 0, labels)
   root_number <- if (!is.null(created)) created$root else if (!is.null(plan$root)) plan$root$number else ""
-  issues <- list(list(
-    title = root_title, url = issue_url(root_number),
-    action = if (is.null(plan$root)) verb("created", "would create") else "already there",
-    ticked = character(), unticked = character(), closed = FALSE, todo = character()
-  ))
+  issues <- if (isTRUE(plan$skip_root)) {
+    list()
+  } else {
+    list(list(
+      title = if (!is.null(plan$root)) plan$root$title else root_title, url = issue_url(root_number),
+      action = if (is.null(plan$root)) verb("created", "would create") else "already there",
+      ticked = character(), unticked = character(), closed = FALSE, todo = character(), is_root = TRUE
+    ))
+  }
   for (item in plan$checklists) {
     number <- if (!is.null(created) && item$stage %in% names(created$numbers)) created$numbers[[item$stage]] else item$number
     open_boxes <- item$lines[is_box(item$lines) & !is_ticked(item$lines)]
@@ -35,7 +39,8 @@ report_data <- function(ctx, plan, created = NULL, dry_run = FALSE) {
       title = checklist_title(item$stage), url = issue_url(number),
       action = switch(item$action, create = verb("created", "would create"), update = verb("updated", "would update"), same = "no change"),
       ticked = item$ticked, unticked = item$unticked, closed = isTRUE(item$close),
-      todo = if (isTRUE(item$close)) character() else vapply(open_boxes, box_text, "", links = ctx$connected, USE.NAMES = FALSE)
+      todo = if (isTRUE(item$close)) character() else vapply(open_boxes, box_text, "", links = ctx$connected, USE.NAMES = FALSE),
+      is_root = FALSE
     )
   }
   list(
@@ -43,7 +48,8 @@ report_data <- function(ctx, plan, created = NULL, dry_run = FALSE) {
     labels = labels, labels_url = url("labels"), label_count = nrow(plan$labels),
     issues = issues, closed = plan$closed, dry_run = dry_run,
     # The first real run of a package that has the workflow: say why to keep it.
-    keep_note = !dry_run && is.null(plan$root) && file.exists(file.path(".github", "workflows", "github-setup.yaml"))
+    keep_note = !dry_run && is.null(plan$root) && (!isTRUE(plan$skip_root) || any(vapply(plan$checklists, function(x) x$action == "create", logical(1)))) &&
+      file.exists(file.path(".github", "workflows", "github-setup.yaml"))
   )
 }
 
@@ -80,7 +86,7 @@ report_markdown <- function(data) {
     changes <- c(issue$action, if (length(issue$ticked)) sprintf("ticked %d", length(issue$ticked)),
       if (length(issue$unticked)) sprintf("unticked %d", length(issue$unticked)), if (issue$closed) "closed")
     out <- c(out, sprintf("| %s | %s | %s |", link(issue$title, issue$url), paste(changes, collapse = ", "),
-      if (identical(issue$title, root_title)) "" else length(issue$todo)))
+      if (isTRUE(issue$is_root)) "" else length(issue$todo)))
   }
   for (title in data$closed) out <- c(out, sprintf("| %s | closed, left closed | |", title))
   changed <- Filter(function(x) length(x$ticked) + length(x$unticked) > 0, data$issues)

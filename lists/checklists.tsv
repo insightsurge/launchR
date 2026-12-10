@@ -14,6 +14,7 @@ licence	Set up	Your package	file	LICENSE	any		Licence				repo-files
 contributing	Set up	Your package	file	.github/CONTRIBUTING.md	any		Contributor guide				repo-files	
 name-free	Set up	Your package	manual		cran		The name isn't taken on CRAN or Bioconductor (`available::available()`)					
 ci-main	Set up	CI	ci		any	.github/workflows	CI is green on the default branch					
+launchr-rbuildignore	Set up	CI	contains	.Rbuildignore|^\.launchr$	any	.github/workflows	`^\.launchr$` in `.Rbuildignore`					
 squash	Set up	Settings	setting	repos/{repo}|if .allow_squash_merge == null then null else (.allow_squash_merge == true and .allow_merge_commit == false and .allow_rebase_merge == false and .delete_branch_on_merge == true) end	any		Squash merge only, and delete branches after merge	Settings, General	https://github.com/{repo}/settings	under Pull Requests tick Allow squash merging and Automatically delete head branches, and untick Allow merge commits and Allow rebase merging		
 token	Set up	Settings	setting	repos/{repo}/actions/permissions/workflow|.default_workflow_permissions == "read"	any		Workflow token set to read-only	Settings, Actions, General	https://github.com/{repo}/settings/actions	under Workflow permissions choose Read repository contents and packages permissions		
 private-check	Before public	Nothing private goes public	group		any		Searched everything that turns public with the repository					
@@ -46,11 +47,15 @@ demo	After public	Optional	manual		any		The README shows the package at work: it
 citation	After public	Optional	file	inst/CITATION	any		A CITATION file, if people will cite the package (`usethis::use_citation()`)					yes
 ci-main-cran	Before CRAN	Checks	ci		cran	.github/workflows	CI is green on the default branch					
 gate-full	Before CRAN	Checks	manual		cran		The quality gate's `full` mode passes (`.github/workflows/README.md`, "Run the checks on your computer")					
+check-cran	Before CRAN	Checks	manual		cran		`devtools::check(remote = TRUE, manual = TRUE)` is clean apart from the New submission note					
 builders	Before CRAN	Checks	group		cran		win-builder and mac-builder are clean					
 win-builder	Before CRAN	Checks	manual		cran		win-builder with R-devel (`devtools::check_win_devel()`)				builders	
+win-builder-release	Before CRAN	Checks	manual		cran		win-builder with R release and oldrel (`devtools::check_win_release()`, `devtools::check_win_oldrelease()`)				builders	
 mac-builder	Before CRAN	Checks	manual		cran		mac-builder (`devtools::check_mac_release()`)				builders	
+tarball-size	Before CRAN	Checks	manual		cran		Built source tarball is under 5 MB (`devtools::build()`)					
 urls	Before CRAN	Checks	manual		cran		`urlchecker::url_check()` reports nothing					
 timing	Before CRAN	Checks	manual		cran		Tests and examples are quick, and use at most two cores					
+timing-limits	Before CRAN	Checks	manual		cran		No example takes over 10 s, and the whole check finishes under 10 minutes on win-builder				timing	
 cran-style	Before CRAN	What CRAN's reviewers read	group		cran		Title and Description follow CRAN's style					
 cran-title	Before CRAN	What CRAN's reviewers read	manual		cran		Title in Title Case, without "in R", "for R" or "A package for"				cran-style	
 cran-description	Before CRAN	What CRAN's reviewers read	manual		cran		Description doesn't start with the package name or "This package"; other software in 'single quotes', functions with ()				cran-style	
@@ -71,9 +76,10 @@ on-cran	Before CRAN	Submission	cran		cran		The package is on CRAN
 install-cran	After acceptance	Tell people	contains	README.md|install.packages("{package}")	cran		The README installs from CRAN first (`install.packages("pkg")`), then the development version					
 cran-badges	After acceptance	Tell people	contains	README.md|r-pkg.org/badges/version	cran		A CRAN status badge in the README (and a downloads badge, if you chose it)					
 announce	After acceptance	Tell people	manual		cran		Optional: announced (a blog post, R Weekly, social media)					yes
-release	After acceptance	Release record	setting	repos/{repo}/releases?per_page=1|length > 0	cran		GitHub release published from the accepted commit (`usethis::use_github_release()`)	Releases	https://github.com/{repo}/releases/new	choose the tag of the accepted version and click Publish release		
-dev-version	After acceptance	Release record	manual		cran		Development version on the default branch (`usethis::use_dev_version()`), with a new NEWS.md heading					
+release	After acceptance	Release record	setting	repos/{repo}/releases?per_page=1|length > 0	cran		GitHub release tagged and published from the accepted commit only after CRAN accepts (`usethis::use_github_release()`)	Releases	https://github.com/{repo}/releases/new	after CRAN accepts, choose the tag of the accepted version and click Publish release		
+dev-version	After acceptance	Release record	manual		cran		Development version (`x.y.z.9000`) on the default branch (`usethis::use_dev_version()`), with a new NEWS.md heading					
 cran-checks	After acceptance	A week later	manual		cran		CRAN's check results page shows no errors or warnings on any system					
+runiverse-check	After acceptance	A week later	manual		cran		Optional: R-universe build checked	R-universe	https://r-universe.dev			yes
 launchr-news	Next release	Before you start	manual		any		launchR's update merged (Dependabot opens it), and its notes read					
 deps	Next release	Before you start	manual		any		Each dependency is still needed, with the right minimum version					
 qc-imports	Next release	Before you start	manual		qc		Each package in Imports is approved for use where you work				deps	

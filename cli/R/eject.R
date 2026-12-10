@@ -13,6 +13,18 @@ remove_launchr_fetch <- function(text) {
 }
 
 cmd_eject <- function(args) {
+  if (wants_help(args)) {
+    cat(
+      "Usage: Rscript cli/launchr.R eject",
+      "",
+      "Copies launchR's CI workflows, scripts and quality gate into the current package",
+      "so it runs without calling launchR. Safe to run again to refresh the copies.",
+      "Options:",
+      "  --help, -h             Show this help and exit",
+      sep = "\n"
+    )
+    return(0L)
+  }
   workflows <- file.path(".github", "workflows")
   if (!dir.exists(workflows)) {
     message("Run this from the package's folder: there's no .github/workflows here.")

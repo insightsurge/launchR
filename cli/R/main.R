@@ -16,9 +16,11 @@ flag_value <- function(args, name, default = "") {
 
 flag_example <- list(
   title = '"Tools For Tables"', description = '"Builds tables for clinical reports."', author = '"Asha Rao"', email = "asha@example.com", owner = "insightsurge",
-  path = "mypkg", preset = "starter", plan = "d", year = "2026", repo = "owner/name", `min-r` = "4.3",
+  path = "mypkg", preset = "starter", plan = "d", year = "2026", repo = "owner/name", root = "12", `min-r` = "4.3",
   licence = "proprietary", badges = "check,lifecycle", navbar = "reference,news,search", forms = "bug,docs", labels = "bug,documentation"
 )
+
+wants_help <- function(args) any(args %in% c("--help", "-h"))
 
 usage_error <- function(message) {
   structure(class = c("usage_error", "error", "condition"), list(message = message, call = NULL))
@@ -31,6 +33,39 @@ has_flag <- function(args, name) paste0("--", name) %in% args
 git_available <- function() nzchar(Sys.which("git"))
 
 cmd_new <- function(args) {
+  if (wants_help(args)) {
+    cat(
+      "Usage: Rscript cli/launchr.R new <package> [options]",
+      "",
+      "Creates an R package in <package> (or --path DIR).",
+      "Options:",
+      "  --yes                  Use flags and defaults instead of asking",
+      "  --owner NAME           GitHub username or organisation (needed with --yes)",
+      "  --plan a|b|c|d         a: public CRAN (default), b: public not for CRAN,",
+      "                         c: private for now, d: private for good",
+      "  --title TEXT           One-line title in DESCRIPTION",
+      "  --description TEXT     Longer Description in DESCRIPTION",
+      "  --author NAME          Author's first and last name",
+      "  --email ADDRESS        Author's email",
+      "  --year YYYY            Copyright year",
+      "  --min-r X.Y            Oldest R supported, from 4.1 on (default: 4.1)",
+      "  --no-ci-report         Leave out the pull request CI report comment",
+      "  --licence mit|proprietary",
+      "  --badges LIST          Comma-separated keys from lists/badges.tsv (or none)",
+      "  --navbar LIST          Comma-separated keys from lists/navbar.tsv (or none)",
+      "  --forms LIST           Comma-separated keys from lists/forms.tsv (or none)",
+      "  --labels LIST          Comma-separated names from lists/labels.tsv (or none)",
+      "  --checklists LIST      Comma-separated keys from lists/stages.tsv (or none)",
+      "  --qc, --no-qc          Include or leave out the QC sections of Next release",
+      "  --preset starter|everything",
+      "  --public, --internal   Older spelling of --plan",
+      "  --path DIR             Folder to write the package into",
+      "  --no-git               Don't run git init or make the first commit",
+      "  --help, -h             Show this help and exit",
+      sep = "\n"
+    )
+    return(0L)
+  }
   package <- args[1]
   problem <- if (is.na(package)) "Give the package a name: launchr.R new mypkg" else check_package_name(package)
   if (nzchar(problem)) {
@@ -185,7 +220,11 @@ run_command <- function(args) {
     "github-setup" = cmd_github(rest),
     eject = cmd_eject(rest),
     {
-      cat("Commands: new, gate, github-setup, eject. See the top of cli/launchr.R.\n")
+      cat(
+        "Commands: new, gate, github-setup, eject. See the top of cli/launchr.R.",
+        "Run a command with --help for its options, e.g.: Rscript cli/launchr.R new --help",
+        sep = "\n"
+      )
       0L
     }
   )

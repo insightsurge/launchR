@@ -12,13 +12,13 @@ they go in a file whose name ends in a kind. The examples next to each are in `t
 | --- | --- | --- | --- |
 | `.R` (plain) | Quick tests that run everywhere | `test-say_hello.R` | {{runs_plain}} |
 {{#has_frontend}}
-| `-browser.R` | Tests that drive a browser (chromote); start them with `options(chromote.timeout = 60)`, as Chrome can start slowly on CI | `test-demo-browser.R` | {{runs_browser}} |
+| `-browser.R` | Tests that drive a browser (chromote) with `helper-chrome.R` and `helper-wait.R` | `test-demo-browser.R` | {{runs_browser}} |
 {{/has_frontend}}
 | `-snap.R` | Snapshot tests (`expect_snapshot()`): the output is saved in `_snaps/` and compared on later runs | `test-say_hello-snap.R` | {{runs_snap}} |
 | `-extended.R` | Slow or detailed tests | `test-say_hello-extended.R` | {{runs_extended}} |
 
 {{#has_full_tests}}
-`full-tests` runs every kind and fails if any test skips there. CRAN skips every kind but the plain one. Snapshot tests
+`full-tests` runs every kind, with Chrome for browser tests (deliberate skips are allowed, though it fails if no test runs at all). CRAN skips every kind but the plain one. Snapshot tests
 {{/has_full_tests}}
 {{^has_full_tests}}
 CRAN skips every kind but the plain one. Snapshot tests
@@ -27,7 +27,7 @@ skip on CRAN by themselves; start each other file, or each test in it, with a sk
 
 ```r
 {{#has_frontend}}
-skip_on_cran()                                                    # -browser.R files
+skip_without_chrome()                                             # -browser.R files (in helper-chrome.R)
 {{/has_frontend}}
 skip_if_not(identical(Sys.getenv("EXTENDED_TESTS"), "true"), "an extended test")   # -extended.R files
 ```
@@ -47,3 +47,19 @@ devtools::test()
 When a snapshot changes on purpose, accept the new one with `testthat::snapshot_accept()`, or look first with
 `testthat::snapshot_review()`. Commit the files in `tests/testthat/_snaps/`: CI compares with them, and refuses to
 create a missing one.
+{{#has_frontend}}
+
+## Browser test helpers
+
+`tests/testthat/helper-chrome.R` and `tests/testthat/helper-wait.R` stay safe to load when `chromote` is absent (such
+as in `no-suggests` runs) and give browser tests shared Chrome lifecycle and polling helpers:
+
+- `skip_without_chrome()`: skips on CRAN, without `chromote`, or when Chrome/Chromium is missing.
+- `local_chrome_session()` and `chrome_ensure_default()`: start one shared headless Chrome per test process with a
+  profile inside `tempdir()` (so R removes it at session end), a 60 s startup timeout, classic scrollbars on macOS to
+  match CI, `Emulation.setFocusEmulationEnabled` so tabs stay treated as visible, and `chromote`'s default object set
+  (for Shiny tests using `shinytest2::AppDriver`).
+- `wait_page()` and `wait_polls()`: wait until a condition holds on two polls in a row within a time limit, instead of
+  sleeping a fixed time; `page_try()` evaluates JavaScript in a `ChromoteSession` or `AppDriver` without throwing on
+  transient errors.
+{{/has_frontend}}

@@ -87,6 +87,8 @@ jobs:
         with:
           path: site/
 
+      # If the first deploy after switching Pages on fails with a `github-pages` artifact error, start a fresh run
+      # rather than re-running the failed job.
       - name: Deploy to GitHub Pages
         if: steps.pages.outputs.on == 'true'
         id: deployment
