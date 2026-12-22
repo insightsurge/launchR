@@ -4,7 +4,8 @@
 # calls write_full_tests_report(results, reporter$seconds(), reporter$elapsed(), silent) before it decides whether the job
 # fails.
 # Environment: R_LABEL (the platform, such as "ubuntu-26.04, R release"), OUT (the Markdown part), TIMINGS (a CSV of seconds per file, kept
-# from main runs), BASELINE_DIR, BASELINE_FOUND and BASELINE_SHA (main's timings, from main-baseline).
+# from main runs), BASELINE_DIR, BASELINE_FOUND and BASELINE_SHA (main's timings, from main-baseline), TEST_PROCESSES
+# (how many processes run the test files).
 
 # A file counts as slower when it takes at least this much longer than on main, both relatively and in seconds.
 slower_ratio <- 1.25
@@ -13,7 +14,7 @@ slower_seconds <- 10
 table_seconds <- 10
 
 # testthat's parallel progress reporter (a line per file as it finishes, with its time) that also keeps each file's
-# elapsed time. Two processes run the files at once, and in a parallel run the results' own test times are
+# elapsed time. Several processes run the files at once, and in a parallel run the results' own test times are
 # about zero, so the times come from when each file's first event and its end arrive (testthat sends a parallel
 # reporter the events as they happen).
 file_time_reporter <- R6::R6Class(
@@ -33,7 +34,7 @@ file_time_reporter <- R6::R6Class(
       self$finished <- Sys.time()
       super$end_reporter()
     },
-    # How long the whole run took, start to end (shorter than the files' sum: two run at once).
+    # How long the whole run took, start to end (shorter than the files' sum when several run at once).
     elapsed = function() as.numeric(difftime(self$finished, self$began, units = "secs")),
     start_file = function(file) {
       self$current <- file
@@ -199,7 +200,7 @@ write_full_tests_report <- function(results, timings, elapsed = NA_real_, silent
       out,
       "",
       details(
-        sprintf("Slowest test files, %s (%d files add up to %s; files run two at a time)", label, nrow(timings), duration(sum(timings$seconds))),
+        sprintf("Slowest test files, %s (%d files add up to %s; test processes: %s)", label, nrow(timings), duration(sum(timings$seconds)), Sys.getenv("TEST_PROCESSES")),
         timing_body,
         open = slower_note$count > 0
       )
