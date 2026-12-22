@@ -1,5 +1,5 @@
 #!/usr/bin/env Rscript
-# quality-gate version: 2026-12-10
+# quality-gate version: 2026-12-22
 # Quality gate: one command that says whether an R package is ready: for CRAN by default, or for internal use.
 #
 #   Rscript <path to this file> [fast|tests|full|lint|nosuggests] [options]   (--help lists the options)
@@ -29,7 +29,7 @@
 #
 # Exit codes: 0 every step passed or skipped; 1 a step failed; 2 usage, settings or tools problem (the gate could not
 # judge the package); 3 the only failures are tests that passed on the re-run (a person decides: it is not merge
-# evidence on its own). --steps, --filter and --no-coverage give a PARTIAL run, which is not merge evidence either.
+# evidence on its own). --steps, --filter and --no-coverage give a PARTIAL run, which is not merge evidence on its own.
 #
 # Run it from the package root. It prints one PASS/FAIL/SKIP line per step and a summary, and exits 1 if any step
 # fails. Detailed output goes to a run folder that outlives the gate (its path is printed): one log per step,
@@ -1843,7 +1843,7 @@ main <- function(args) {
       toString(ran),
       if (!is.null(opts$filter)) paste0(", tests filtered by '", opts$filter, "'") else "",
       if (opts$no_coverage && is.null(opts$filter)) ", without coverage" else "",
-      " ran; this is not merge evidence."
+      " ran; this is not merge evidence on its own."
     )
   }
   if (length(failed) > 0) {
