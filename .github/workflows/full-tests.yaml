@@ -23,6 +23,12 @@ on:
         description: Systems and R versions, as system/R version, comma separated
         type: string
         default: ubuntu/release, ubuntu/4.1
+      test-processes:
+        description: >-
+          testthat processes that run the test files (needs Config/testthat/parallel: true in DESCRIPTION). Above 2,
+          browser tests may flake and single files may take longer
+        type: number
+        default: 2
 
 name: full-tests
 
@@ -113,8 +119,9 @@ jobs:
           r-version: ${{ matrix.config.r }}
           http-user-agent: ${{ matrix.config.http-user-agent }}
           use-public-rspm: true
-          # The R option Ncpus for every R session (setup-r's default is 1). testthat starts that many processes for
-          # the test files (Config/testthat/parallel in DESCRIPTION): two, as in R CMD check and on CRAN.
+          # The R option Ncpus for every R session (setup-r's default is 1): two, as in R CMD check and on CRAN. It
+          # also sets how many packages are installed at once, so the test-processes input leaves it alone and applies
+          # in the test step.
           Ncpus: 2
 
       - uses: r-lib/actions/setup-r-dependencies@v2
@@ -137,6 +144,7 @@ jobs:
         shell: Rscript {0}
         env:
           R_LABEL: ${{ matrix.config.os }}, R ${{ matrix.config.r }}   # as R CMD check's report names a platform
+          TEST_PROCESSES: ${{ inputs.test-processes }}
           OUT: ${{ runner.temp }}/full-tests-part.md
           TIMINGS: ${{ runner.temp }}/full-tests-timings.csv
           BASELINE_DIR: ${{ runner.temp }}/full-tests-baseline
@@ -145,6 +153,10 @@ jobs:
         run: |
           if (!identical(Sys.getenv("NOT_CRAN"), "true")) {
             stop("NOT_CRAN is not 'true': tests behind skip_on_cran() would skip.", call. = FALSE)
+          }
+          processes <- suppressWarnings(as.numeric(Sys.getenv("TEST_PROCESSES")))
+          if (is.na(processes) || processes < 1 || processes != round(processes)) {
+            stop("The test-processes input must be a whole number, 1 or more.", call. = FALSE)
           }
           # Chrome only for a package with browser tests: chromote is in its Suggests then, and not otherwise.
           if (length(list.files("tests/testthat", "^test-(.*-)?browser[.]R$")) > 0L) {
@@ -195,6 +207,8 @@ jobs:
           source(".launchr/.github/scripts/full-tests-report.R")
           reporter <- file_time_reporter$new(show_praise = FALSE)
           reporter$update_interval <- Inf  # testthat's parallel reporter sets 0.05 in its constructor
+          # testthat takes its number of processes from this session's Ncpus, ahead of TESTTHAT_CPUS.
+          options(Ncpus = processes)
           results <- testthat::test_dir(
             "tests/testthat",
             package = package,

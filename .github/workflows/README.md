@@ -31,6 +31,10 @@ The pull request report is one comment that each check adds its part to (`.githu
 covers only the checks a package has caller files for. Each check that reports takes a `ci-report` input (default
 `true`); a package that leaves the comment out passes `false` from every caller file.
 
+- **More test processes:** `full-tests.yaml` takes `test-processes` (default 2) under `with:`, for a package whose
+  `DESCRIPTION` has `Config/testthat/parallel: true`. Above 2, browser tests share cores and may flake, and single
+  files may take longer, so the report can list them as slower than on the default branch. It does not change how packages
+  are installed.
 - **Required checks in a branch ruleset:** require the stable summary check names (`check / R-CMD-check`,
   `check / full-tests`, `check / lint`, `check / coverage`, `check / no-suggests`, `check / secret-scan`), not the
   per-platform matrix names (`check / <os> (<r>)`). `check / R-CMD-check` includes every platform in `r-cmd-check.yaml`'s
