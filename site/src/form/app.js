@@ -588,19 +588,37 @@ const codecov = () => (S.checks.coverage ? `Optional: to show coverage on Codeco
 // One step: what to do in a line, the commands, and the explanations folded away.
 const step = (lead, cmds = '', more = '') => `<li><p class="lead">${lead}</p>${cmds}${more ? `<details class="more"><summary>Why, and more</summary><p>${more}</p></details>` : ''}</li>`;
 
-/* the lines R CMD check needs in .Rbuildignore for what the zip holds: one for each top-level file or folder, and the
-   file a secret-scan false alarm goes in */
+/* the lines R CMD check needs in .Rbuildignore for what the zip holds: one for each top-level file or folder, the
+   folder the checks fetch launchR into, and the file a secret-scan false alarm goes in */
 function ignoreLines() {
   const tops = [...new Set(Object.keys(buildPackage(choices(), bundle)).map((path) => path.split('/')[0]))];
+  if (add.ci) tops.push('.launchr');
   if (add.ci && S.checks.secret_scan) tops.push('.gitleaksignore');
   return tops.map((name) => `^${name.replace(/\./g, '\\.')}$`);
 }
 
+/* the files of the zip that carry the placeholder email, when none was given. man/ is left out: it is made from
+   DESCRIPTION by devtools::document() */
+const placeholderFiles = (files) => Object.keys(files).filter((path) => !path.startsWith('man/') && files[path].includes(lists.settings.placeholder_email));
+const codeList = (paths, last = 'and') => paths.map(code).join(', ').replace(/, (?=[^,]*$)/, ` ${last} `);
+
+/* the files a package is likely to have already, apart from the settings files the checks read: the GitHub files and
+   the website's. The workflows have their own step */
+function ownFiles(files) {
+  const paths = Object.keys(files).filter((path) => (path.startsWith('.github/') && !path.startsWith('.github/workflows/')) || path === '_pkgdown.yml' || path.startsWith('pkgdown/'));
+  return [...new Set(paths.map((path) => path.replace(/^(\.github\/ISSUE_TEMPLATE|pkgdown)\/.*/, '$1/')))];
+}
+
 function existingSteps() {
-  const list = [step(`Unzip ${code('launchR-files.zip')} and copy what's inside into your package folder. ${finderNote}`, '', `Nothing in ${code('R/')} or ${code('tests/')} changes; ${code('DESCRIPTION')} gets only the line below, if one is shown.`)];
-  list.push(step(`Add these lines to ${code('.Rbuildignore')}, if they aren't there yet.`, copy(ignoreLines().join('\n'), true), 'They keep these files out of the built package, so R CMD check does not note them as unexpected hidden files or folders.'));
-  const settings = ['.lintr', 'air.toml', 'codecov.yml'].filter((file) => file in buildPackage(choices(), bundle));
-  if (settings.length) list.push(step(`If your package already has ${settings.map(code).join(', ')}, keep yours instead of the copy in the zip.`, '', 'The checks read these settings files. Copying over yours would replace your own lint, formatting or coverage settings; merge in only the lines you want.'));
+  const files = buildPackage(choices(), bundle);
+  const list = [step(`Unzip ${code('launchR-files.zip')} and copy what's inside into your package folder. Read the next steps before you replace a file you already have. ${finderNote}`, '', `Nothing in ${code('R/')} or ${code('tests/')} changes; ${code('DESCRIPTION')} gets only the line below, if one is shown.`)];
+  const settings = ['.lintr', 'air.toml', 'codecov.yml'].filter((file) => file in files);
+  if (settings.length) list.push(step(`If your package already has ${codeList(settings, 'or')}, keep yours instead of the copy in the zip.`, '', 'The checks read these settings files. Copying over yours would replace your own lint, formatting or coverage settings; merge in only the lines you want.'));
+  const own = ownFiles(files);
+  if (own.length) list.push(step(`Keep your own copy of any of these that your package already has: ${codeList(own)}.`, '', `The copies in the zip are standard text, which would replace your own.${own.includes('.github/dependabot.yml') ? ` If you keep your ${code('dependabot.yml')}, make sure it has a ${code('github-actions')} entry, as the zip's does, or new launchR versions won't be proposed.` : ''}`));
+  list.push(step(`Add these lines to ${code('.Rbuildignore')}, if they aren't there yet.`, copy(ignoreLines().join('\n'), true), `They keep these files out of the built package, so R CMD check does not note them as unexpected hidden files or folders.${add.ci ? ` The checks fetch launchR into ${code('.launchr')}; without that line they fail.` : ''}`));
+  const placeholders = placeholderFiles(files);
+  if (placeholders.length) list.push(step(`Put your email in place of ${code(lists.settings.placeholder_email)} in ${codeList(placeholders)}, if you copied ${placeholders.length === 1 ? 'it' : 'them'}.`));
   if (add.ci) list.push(step(`Delete any old files in ${code('.github/workflows')} that do the same job.`, '', `If your package already has ${code('.github/workflows/README.md')}, keep yours and copy in only the new rows from the one in the zip.`));
   if (add.ci && release() === 'internal') list.push(step(`Add this line to ${code('DESCRIPTION')}.`, copy('Config/quality-gate/target: internal'), "Your package won't go to CRAN, so the checks then leave out what only CRAN asks for."));
   list.push(step("Commit and push, from RStudio's Git pane or GitHub Desktop."));
@@ -652,10 +670,12 @@ function steps() {
   /* QC has no stage of its own: it adds its sections to Next release, so it never "arrives" */
   const qc = chosenStages().some((row) => row.key === 'qc');
   const later = chosenStages().map((row) => row.stage).filter((stage) => !now.includes(stage) && stage !== lists.settings.qc_stage);
-  const email = v('email') ? '' : `Replace the placeholder email in ${code('DESCRIPTION')} before you release. `;
+  const files = buildPackage(choices(), bundle);
+  const placeholders = placeholderFiles(files);
+  const email = placeholders.length ? `Replace the placeholder email in ${codeList(placeholders)} before you release, then run ${code('devtools::document()')}. ` : '';
   $('#nextAfter').innerHTML = after([
     S.github && (now.length || later.length || qc) && ['Your checklists', `${now.length ? `${listWords(now)} ${now.length === 1 ? 'opens' : 'open'} in your repository's issues on the first run of Set up this repository.` : ''}${later.length ? ` ${listWords(later)} ${later.length === 1 ? 'opens' : 'open'} on a later run, once ${later.length === 1 ? 'its' : 'their'} stage arrives.` : ''}${qc ? ' QC adds its sections to each Next release checklist.' : ''}`],
-    S.github && ['Keep them up to date', `Run <em>Set up this repository</em> on GitHub again at any time: it ticks the boxes it can check and opens each checklist when its stage arrives. A few boxes are repository settings you change by hand; each says where. From R instead: with ${gh} installed and signed in, run ${code(setup)}.`],
+    S.github && ['Keep them up to date', `Run <em>Set up this repository</em> on GitHub again at any time: it ticks the boxes it can check and opens each checklist when its stage arrives. A few boxes are repository settings you change by hand; each says where. launchR's <a href="https://github.com/insightsurge/launchR#the-command-line" target="_blank" rel="noopener">${code('repo-settings')} command</a> can apply several of them. Run it in your package's folder, with a copy of launchR and ${gh} signed in: ${code('Rscript <path to launchR>/cli/launchr.R repo-settings')}. It only shows what would change until you add ${code('--yes')}. To run the setup from R instead: with ${gh} installed and signed in, run ${code(setup)}.`],
     checksRun && ['Run the checks on your computer', `Before a pull request, follow <em>Run the checks on your computer</em> in ${code('.github/workflows/README.md')}.${S.checks.lint ? ` The style step needs <a href="https://posit-dev.github.io/air/" target="_blank" rel="noopener">Air</a>${S.frontend && mode === 'new' ? ', and <a href="https://biomejs.dev" target="_blank" rel="noopener">Biome</a> for the JS and CSS' : ''}: install ${S.frontend && mode === 'new' ? 'them' : 'it'} once.` : ''}${S.frontend && mode === 'new' ? ' The browser tests need Google Chrome.' : ''}`],
     ['Later', `${email}${codecov()}To add a website or anything else, come back here and choose only that.`],
   ]);
