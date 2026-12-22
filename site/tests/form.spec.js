@@ -339,7 +339,7 @@ test('an existing package gets only the CI files and the settings files its chec
   const block = page.locator('#stepList .cmd.block code');
   await expect(block).toBeVisible();
   const lines = (await block.textContent()).split('\n');
-  expect(lines).toEqual(expect.arrayContaining(['^\\.github$', '^\\.lintr$', '^air\\.toml$', '^codecov\\.yml$', '^\\.gitleaksignore$']));
+  expect(lines).toEqual(expect.arrayContaining(['^\\.github$', '^\\.lintr$', '^air\\.toml$', '^codecov\\.yml$', '^\\.gitleaksignore$', '^\\.launchr$']));
   expect(lines).not.toContain('^_pkgdown\\.yml$');
   await expect(page.locator('#stepList')).toContainText('Cmd+Shift+.');
 });
@@ -573,6 +573,8 @@ test('an existing package with only a website is not pointed to the workflows RE
   const { files } = await download(page, '#exDownload');
   expect('.github/workflows/README.md' in files).toBe(false);
   await expect(page.locator('#nextAfter')).not.toContainText('Codecov');
+  // No checks, so nothing fetches launchR into the package.
+  expect((await page.locator('#stepList .cmd.block code').textContent()).split('\n')).not.toContain('^\\.launchr$');
 });
 
 test('on a phone the preview window fills the screen', async ({ page }) => {
@@ -657,4 +659,7 @@ test('an existing package with CI and the issue forms gets one Actions step', as
   const actions = page.locator('#stepList li').filter({ hasText: 'go to Actions' });
   await expect(actions).toHaveCount(1);
   await expect(actions).toContainText('your checks are running. Then open Set up this repository');
+  // The package's own GitHub files are kept, and the files with the placeholder email are named.
+  await expect(page.locator('#stepList')).toContainText('Keep your own copy of any of these');
+  await expect(page.locator('#stepList')).toContainText('.github/CODE_OF_CONDUCT.md and .github/SECURITY.md');
 });

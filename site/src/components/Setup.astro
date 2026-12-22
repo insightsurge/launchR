@@ -91,7 +91,7 @@ const box = (b) => [b.where && b.pick ? `${b.where}: ${b.pick}` : b.where || b.p
         <section id="existingView" aria-labelledby="exTitle" hidden>
           <button type="button" class="back" id="exBack"><svg aria-hidden="true" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M10 3 5 8l5 5" /></svg>Start a new package instead</button>
           <h2 id="exTitle" tabindex="-1">Add launchR to your package</h2>
-          <p class="sub">Choose what to add. R/, tests/ and DESCRIPTION are left alone.</p>
+          <p class="sub">Choose what to add. R/ and tests/ are left alone.</p>
           <div class="field two">
             <div><label for="exPkg">Package name</label><input id="exPkg" type="text" autocomplete="off" spellcheck="false" /><p class="err" id="err-exPkg"></p></div>
             <div><label for="exOwner">GitHub name <span class="opt">(optional)</span></label><input id="exOwner" type="text" autocomplete="off" spellcheck="false" /><p class="err" id="err-exOwner"></p></div>
