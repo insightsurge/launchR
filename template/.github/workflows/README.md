@@ -118,11 +118,15 @@ Then, from the package's folder, in R:
 ```r
 gate <- tempfile(fileext = ".R")
 download.file("https://raw.githubusercontent.com/insightsurge/launchR/v{{kit_version}}/quality-gate/quality-gate.R", gate)
-system2(file.path(R.home("bin"), "Rscript"), c(gate, "full"))
+rscript <- file.path(R.home("bin"), "Rscript")
+system2(rscript, c(gate, "fast"))                                  # before a pull request
+system2(rscript, c(gate, "tests", "--filter", shQuote("<name>")))  # and the tests of what changed: test-<name>.R
 ```
 
-Use `fast` instead of `full` for a quicker run. It prints one PASS or FAIL line per step. It runs the extended tests
-when `EXTENDED_TESTS` is `true`, which the package's `.Renviron` sets (`tests/README.md`). On Windows, `full` skips the
+The gate prints one PASS, FAIL or SKIP line per step. `--filter` takes a regular expression, so `trace|plot` picks two
+test files. Without it, `tests` runs every test, with coverage and the new-lines check. `full` runs everything: use it
+for a release, or to see whether the package is ready for CRAN. The tests include the extended ones when
+`EXTENDED_TESTS` is `true`, which the package's `.Renviron` sets (`tests/README.md`). On Windows, `full` skips the
 step that checks the package without its optional packages, because symlinks may need extra privileges there; the
 `no-suggests` check on GitHub runs it on Linux. The step also skips when an optional package is installed in R's
 own library, where R on a Mac often installs every package; base and recommended packages such as `tools`

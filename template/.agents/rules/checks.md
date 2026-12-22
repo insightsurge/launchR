@@ -9,15 +9,20 @@
   missing, say which and ask before installing it.
 {{#has_checks}}
 - **The R packages the checks need** are listed in `.github/workflows/README.md`.
-- **CI** runs these on every pull request, one file per check in `.github/workflows/`; its `README.md` says what each
-  does and how to change one.
-- **Before a pull request,** run the quality gate in `full` mode ("Run the checks on your computer" in
-  `.github/workflows/README.md`). It prints one PASS, FAIL or SKIP line per step. Without it, run at least
-  `devtools::document()`, `devtools::test()`, `devtools::check()` and `air format .`.
+- **CI** runs the checks set up in `.github/workflows/`, one file each, when the file says; its `README.md` says what
+  each does and how to change one.
+- **Before a pull request,** run the quality gate's `fast` mode and the test files of what changed
+  (`tests --filter <name>`), and name both in the pull request ("Run the checks on your computer" in
+  `.github/workflows/README.md`). CI's checks must be green before the merge. While fixing a failure, re-run only that
+  step or test. Without the gate, run at least `devtools::document()`, `devtools::test()`, `devtools::check()` and
+  `air format .`.
+- **A whole `tests` run** is needed for a big pull request, one that bundles several merged ones, or one where CI
+  doesn't run all the tests. Only `tests` and `full` fail on a new line in `R/` that no test runs. Run `full` for a
+  release, and when asked whether the package is ready for CRAN.
 - **Reading the gate:** exit 0 passed; 1 a step failed (start with the first FAIL line and its log); 2 it couldn't
   judge the package, for example a missing tool or package: name it and ask before installing anything; 3 the only
-  failures passed when re-run (a probable flake): not a pass, say so. A partial run (`--steps`, `--filter`,
-  `--no-coverage`) is not evidence that a pull request is ready.
+  failures passed when re-run (a probable flake): not a pass, say so. Of the partial runs, only `--filter` counts,
+  beside `fast` as above; `--steps` and `--no-coverage` runs are not evidence that a pull request is ready.
 {{/has_checks}}
 {{^has_checks}}
 - **Before a pull request,** run at least `devtools::document()`, `devtools::test()`, `devtools::check()` and
