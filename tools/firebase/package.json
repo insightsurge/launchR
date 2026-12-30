@@ -6,6 +6,6 @@
     "firebase-tools": "15.39.0"
   },
   "overrides": {
-    "tar": "^8.1.7"
+    "tar": "^8.2.3"
   }
 }
